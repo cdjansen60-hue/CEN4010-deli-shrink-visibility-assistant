@@ -25,7 +25,7 @@ import numpy as np
 
 # ---------------------------------------------------------------- spec values
 WEEKDAY = [0.85, 0.85, 0.90, 0.95, 1.20, 1.35, 0.90]  # Mon..Sun
-SKEW_GROUPS = [(1.5, 0.25), (1.0, 0.50), (0.0, 0.25)]  # (k, share of items)
+SKEW_GROUPS = [(1.5, 0.25), (1.0, 0.50), (0.0, 0.25)]  # (weekday_skew, share of items)
 NOISE_RANGE = (0.10, 0.15)
 SHELF_SHORT = (3, 5)       # 40% of items
 SHELF_LONG = (6, 10)       # 60% of items
@@ -104,7 +104,7 @@ class Item:
     name: str
     unit: str
     base: float        # expected steps per day before multipliers
-    k: float
+    weekday_skew: float  # 0 = flat across the week, 1 = full WEEKDAY pattern, 1.5 = exaggerated
     shelf: int
     noise: float
     first_day: dt.date
@@ -120,27 +120,27 @@ def qty_str(item_unit: str, steps: int) -> str:
 
 
 # --------------------------------------------------------------------- setup
-def make_items(rng, n, start, end, weeks):
+def make_items(rng, n_items, start, end, weeks):
     items = []
     order = rng.permutation(len(POOL))
-    n_weekend, n_flat = round(0.25 * n), round(0.25 * n)
-    ks = [1.5] * n_weekend + [0.0] * n_flat + [1.0] * (n - n_weekend - n_flat)
-    ks = [ks[i] for i in rng.permutation(n)]
+    n_weekend, n_flat = round(0.25 * n_items), round(0.25 * n_items)
+    skews = [1.5] * n_weekend + [0.0] * n_flat + [1.0] * (n_items - n_weekend - n_flat)
+    skews = [skews[i] for i in rng.permutation(n_items)]
     short_hist = {}
-    if n >= 10 and weeks >= 8:
-        picks = rng.choice(n, 4, replace=False)
+    if n_items >= 10 and weeks >= 8:
+        picks = rng.choice(n_items, 4, replace=False)
         short_hist = {int(picks[0]): 3, int(picks[1]): 3, int(picks[2]): 6, int(picks[3]): 6}
-    for i in range(n):
+    for i in range(n_items):
         name, unit = POOL[order[i]] if i < len(POOL) else (
             f"Deli item {i + 1:03d}", ["lb", "ct"][int(rng.integers(0, 2))])
-        lo, hi = (3, 14) if unit == "lb" else (8, 36)
+        low, high = (3, 14) if unit == "lb" else (8, 36)
         shelf = int(rng.integers(SHELF_SHORT[0], SHELF_SHORT[1] + 1)) if rng.random() < 0.4 \
             else int(rng.integers(SHELF_LONG[0], SHELF_LONG[1] + 1))
         first = start
         if i in short_hist:
             first = end - dt.timedelta(days=short_hist[i] * 7 - 1)
-        items.append(Item(f"ITM{i + 1:03d}", name, unit, rng.uniform(lo, hi) / STEP[unit],
-                          ks[i], shelf, rng.uniform(*NOISE_RANGE), first))
+        items.append(Item(f"ITM{i + 1:03d}", name, unit, rng.uniform(low, high) / STEP[unit],
+                          skews[i], shelf, rng.uniform(*NOISE_RANGE), first))
     # Scenario anchors S1 to S3: hand-placed cases for E3, so the right answer can be
     # worked out on paper. Demand is stated in lb/day (base = lb / 0.25 lb per step).
     #   S1: one lot, 12 lb expiring as_of+5 at 1.6 lb/day, so about 4 lb projected unsold.
@@ -158,19 +158,19 @@ def make_items(rng, n, start, end, weeks):
 
 
 def holiday_factors(start, end):
-    hol = holidays.US(years=range(start.year, end.year + 1), observed=False)
-    f = defaultdict(lambda: 1.0)
-    one = dt.timedelta(days=1)
-    for day, name in hol.items():
+    us_holidays = holidays.US(years=range(start.year, end.year + 1), observed=False)
+    factors = defaultdict(lambda: 1.0)
+    one_day = dt.timedelta(days=1)
+    for day, name in us_holidays.items():
         if "After" in name:
             continue
         for key, lift in HOLIDAY_LIFT.items():
             if key in name:
-                f[day] *= lift
-                f[day - one] *= PRE_HOLIDAY_RAMP
+                factors[day] *= lift
+                factors[day - one_day] *= PRE_HOLIDAY_RAMP
                 if key in HOLIDAY_DIP_AFTER:
-                    f[day + one] *= DIP
-    return f
+                    factors[day + one_day] *= DIP
+    return factors
 
 
 def make_notes(rng, start, end, as_of):
@@ -179,27 +179,29 @@ def make_notes(rng, start, end, as_of):
     used, notes = set(), []
     factor = defaultdict(lambda: 1.0)
 
-    def pick(cands):
-        cands = [d for d in cands if d not in used]
-        d = cands[int(rng.integers(0, len(cands)))]
-        used.add(d)
-        return d
+    def pick(candidates):
+        candidates = [day for day in candidates if day not in used]
+        chosen = candidates[int(rng.integers(0, len(candidates)))]
+        used.add(chosen)
+        return chosen
 
     for etype, count in EVENT_COUNTS.items():
-        cands = [d for d in days if d.weekday() in (4, 5)] if etype == "home_game" else days
-        mult, day_before = EVENT_EFFECT[etype]
+        candidates = ([day for day in days if day.weekday() in (4, 5)]
+                      if etype == "home_game" else days)
+        multiplier, also_day_before = EVENT_EFFECT[etype]
         for _ in range(count):
-            d = pick(cands)
-            text = NOTE_TEMPLATES[etype][int(rng.integers(0, 4))].format(day=d.strftime("%A"))
-            factor[d] *= mult
-            affected = [d]
-            if day_before:
-                factor[d - dt.timedelta(days=1)] *= mult
-                affected.append(d - dt.timedelta(days=1))
-            notes.append(dict(note_date=max(start, d - dt.timedelta(days=int(rng.integers(1, 4)))),
+            event_day = pick(candidates)
+            text = NOTE_TEMPLATES[etype][int(rng.integers(0, 4))].format(
+                day=event_day.strftime("%A"))
+            factor[event_day] *= multiplier
+            affected = [event_day]
+            if also_day_before:
+                factor[event_day - dt.timedelta(days=1)] *= multiplier
+                affected.append(event_day - dt.timedelta(days=1))
+            notes.append(dict(note_date=max(start, event_day - dt.timedelta(days=int(rng.integers(1, 4)))),
                               note_text=text, label="event", event_type=etype,
-                              event_date=d, multiplier=mult,
-                              days_affected=";".join(x.isoformat() for x in affected)))
+                              event_date=event_day, multiplier=multiplier,
+                              days_affected=";".join(day.isoformat() for day in affected)))
     for text, label in ([(t, "non_event") for t in NON_EVENT_NOTES[:N_NON_EVENT]]
                         + [(t, "ambiguous") for t in AMBIGUOUS_NOTES[:N_AMBIGUOUS]]):
         notes.append(dict(note_date=days[int(rng.integers(0, len(days)))], note_text=text,
@@ -212,92 +214,95 @@ def make_notes(rng, start, end, as_of):
                       days_affected=f"{friday - dt.timedelta(days=1)};{friday}".replace(" ", ""),
                       scenario="S3"))
     notes.sort(key=lambda n: (n["note_date"], n["note_text"]))
-    for i, n in enumerate(notes, 1):
-        n["note_id"] = f"N{i:03d}"
+    for number, note in enumerate(notes, 1):
+        note["note_id"] = f"N{number:03d}"
     return notes, factor, friday
 
 
 # ---------------------------------------------------------------- simulation
 def take(lots, qty, field):
-    """Oldest-expiration-first allocation. Returns [(lot, n)]."""
+    """Oldest-expiration-first allocation. Returns [(lot, amount)]."""
     taken = []
-    for lot in sorted(lots, key=lambda l: (l["exp"], l["delivery"])):
+    for lot in sorted(lots, key=lambda lot: (lot["exp"], lot["delivery"])):
         if qty == 0:
             break
-        n = min(qty, lot["rem"])
-        if n:
-            lot["rem"] -= n
-            lot[field] += n
-            qty -= n
-            taken.append((lot, n))
+        amount = min(qty, lot["rem"])
+        if amount:
+            lot["rem"] -= amount
+            lot[field] += amount
+            qty -= amount
+            taken.append((lot, amount))
     return taken
 
 
-def simulate_item(item, end, hol, ev, rng):
-    res = dict(lots=[], sales=[], discards=[], stockouts=[], demand=[], zero_days=[])
-    lots, next_del, day = [], item.first_day, item.first_day
-    one = dt.timedelta(days=1)
+def simulate_item(item, end, holiday_by_day, event_by_day, rng):
+    result = dict(lots=[], sales=[], discards=[], stockouts=[], demand=[], zero_days=[])
+    lots, next_delivery, day = [], item.first_day, item.first_day
+    one_day = dt.timedelta(days=1)
     while day <= end:
-        if day == next_del:
+        if day == next_delivery:
             gap = int(rng.integers(DELIVERY_GAP[0], DELIVERY_GAP[1] + 1))
-            next_del = day + dt.timedelta(days=gap)
+            next_delivery = day + dt.timedelta(days=gap)
             qty = max(1, int(round(item.base * min(gap, item.shelf) * rng.uniform(0.95, 1.35))))
             # Anchors stop regular deliveries so their hand-placed lots are the only open stock.
             if item.anchor is None or day <= end - dt.timedelta(days=item.shelf):
                 lot = dict(item=item, delivery=day, exp=day + dt.timedelta(days=item.shelf),
                            recv=qty, rem=qty, sold=0, discarded=0, special=False)
                 lots.append(lot)
-                res["lots"].append(lot)
-        if sum(l["rem"] for l in lots) == 0:
-            res["zero_days"].append(day)
-        wk = 1 + item.k * (WEEKDAY[day.weekday()] - 1)
-        expected = item.base * wk * hol[day] * ev[day]
-        true = max(0, int(round(expected * (1 + rng.normal(0, item.noise)))))
-        stock = sum(l["rem"] for l in lots)
-        sold = min(true, stock)
+                result["lots"].append(lot)
+        if sum(lot["rem"] for lot in lots) == 0:
+            result["zero_days"].append(day)
+        weekday_factor = 1 + item.weekday_skew * (WEEKDAY[day.weekday()] - 1)
+        expected = item.base * weekday_factor * holiday_by_day[day] * event_by_day[day]
+        true_demand = max(0, int(round(expected * (1 + rng.normal(0, item.noise)))))
+        stock = sum(lot["rem"] for lot in lots)
+        sold = min(true_demand, stock)
         take(lots, sold, "sold")
-        if true > sold:
-            res["stockouts"].append((item, day, true - sold))
-        res["sales"].append((item, day, sold))
-        res["demand"].append((item, day, expected, true, WEEKDAY[day.weekday()], hol[day], ev[day]))
-        if rng.random() < DAMAGE_RATE and sum(l["rem"] for l in lots) > 0:
-            q = min(sum(l["rem"] for l in lots), int(rng.integers(1, int(round(1 / item.step)) + 1)))
-            res["discards"].append((item, day, q, "damage", take(lots, q, "discarded")))
+        if true_demand > sold:
+            result["stockouts"].append((item, day, true_demand - sold))
+        result["sales"].append((item, day, sold))
+        result["demand"].append((item, day, expected, true_demand, WEEKDAY[day.weekday()],
+                                 holiday_by_day[day], event_by_day[day]))
+        if rng.random() < DAMAGE_RATE and sum(lot["rem"] for lot in lots) > 0:
+            damaged = min(sum(lot["rem"] for lot in lots),
+                          int(rng.integers(1, int(round(1 / item.step)) + 1)))
+            result["discards"].append((item, day, damaged, "damage",
+                                       take(lots, damaged, "discarded")))
         for lot in lots:
             if lot["exp"] == day and lot["rem"] > 0:
-                q = lot["rem"]
-                lot["rem"], lot["discarded"] = 0, lot["discarded"] + q
-                res["discards"].append((item, day, q, "expired", [(lot, q)]))
-        lots = [l for l in lots if l["exp"] > day and l["rem"] > 0]
-        day += one
-    return res
+                expired = lot["rem"]
+                lot["rem"], lot["discarded"] = 0, lot["discarded"] + expired
+                result["discards"].append((item, day, expired, "expired", [(lot, expired)]))
+        lots = [lot for lot in lots if lot["exp"] > day and lot["rem"] > 0]
+        day += one_day
+    return result
 
 
 # ------------------------------------------------------------------- output
 def write_csv(path, fields, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
-        w.writeheader()
-        w.writerows(rows)
+    with open(path, "w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.DictWriter(csv_file, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def generate(out_dir, n_items=40, weeks=26, seed=42, start=dt.date(2026, 5, 18)):
-    out = Path(out_dir)
+    out_path = Path(out_dir)
     rng = np.random.default_rng(seed)
     end = start + dt.timedelta(days=weeks * 7 - 1)
     as_of = end + dt.timedelta(days=1)
     items = make_items(rng, n_items, start, end, weeks)
-    hol = holiday_factors(start, end)
-    notes, ev, friday = make_notes(rng, start, end, as_of)
+    holiday_by_day = holiday_factors(start, end)
+    notes, event_by_day, friday = make_notes(rng, start, end, as_of)
 
-    sims = [simulate_item(it, end, hol, ev, rng) for it in items]
-    lots = [l for s in sims for l in s["lots"]]
-    sales = [dict(item_id=i.item_id, sale_date=d, qty_sold=q, _unit=i.unit, _item=i)
-             for s in sims for (i, d, q) in s["sales"]]
-    discards = [dict(item_id=i.item_id, discard_date=d, qty=q, _unit=i.unit, _item=i,
-                     _reason=r, _src=src)
-                for s in sims for (i, d, q, r, src) in s["discards"]]
+    sims = [simulate_item(item, end, holiday_by_day, event_by_day, rng) for item in items]
+    lots = [lot for sim in sims for lot in sim["lots"]]
+    sales = [dict(item_id=item.item_id, sale_date=day, qty_sold=qty, _unit=item.unit, _item=item)
+             for sim in sims for (item, day, qty) in sim["sales"]]
+    discards = [dict(item_id=item.item_id, discard_date=day, qty=qty, _unit=item.unit,
+                     _item=item, _reason=reason, _src=source)
+                for sim in sims for (item, day, qty, reason, source) in sim["discards"]]
 
     # Hand-placed S1 to S3 lots (see make_items), received on the as-of morning, after
     # the sales history. Sizes are in steps (quarter-lb), written as lb * 4.
@@ -307,33 +312,35 @@ def generate(out_dir, n_items=40, weeks=26, seed=42, start=dt.date(2026, 5, 18))
                ("S2", 6 * 4, as_of + dt.timedelta(days=2)),
                ("S2", 8 * 4, as_of + dt.timedelta(days=6)),
                ("S3", 9 * 4, sunday)]
-    for iid, steps, exp in special:
-        lots.append(dict(item=by_id[iid], delivery=as_of, exp=exp, recv=steps, rem=steps,
-                         sold=0, discarded=0, special=True))
+    for special_id, steps, expiration in special:
+        lots.append(dict(item=by_id[special_id], delivery=as_of, exp=expiration, recv=steps,
+                         rem=steps, sold=0, discarded=0, special=True))
 
     # Defect: a discard for an item with no stock that day.
     anchors = {"S1", "S2", "S3"}
-    zero = [(i, d) for s, it in zip(sims, items) if it.item_id not in anchors
-            for i in [it] for d in s["zero_days"]]
+    zero_stock_days = [(item, day) for sim, item in zip(sims, items)
+                       if item.item_id not in anchors for day in sim["zero_days"]]
     for _ in range(int(rng.integers(DEFECT_COUNT[0], DEFECT_COUNT[1] + 1))):
-        if zero:
-            it, d = zero.pop(int(rng.integers(0, len(zero))))
-            discards.append(dict(item_id=it.item_id, discard_date=d, qty=int(round(1 / it.step)),
-                                 _unit=it.unit, _item=it, _reason="no_matching_stock", _src=[]))
+        if zero_stock_days:
+            item, day = zero_stock_days.pop(int(rng.integers(0, len(zero_stock_days))))
+            discards.append(dict(item_id=item.item_id, discard_date=day,
+                                 qty=int(round(1 / item.step)), _unit=item.unit, _item=item,
+                                 _reason="no_matching_stock", _src=[]))
     # Assign ids in date order.
-    lots.sort(key=lambda l: (l["delivery"], l["item"].item_id))
-    for n, lot in enumerate(lots, 1):
-        lot["line_id"] = f"RCV{n:05d}"
-    discards.sort(key=lambda r: (r["discard_date"], r["item_id"]))
-    emps = [f"E{1000 + int(x)}" for x in rng.choice(900, 12, replace=False)]
-    for n, r in enumerate(discards, 1):
-        r["scan_id"] = f"DSC{n:05d}"
-        r["employee_id"] = emps[int(rng.integers(0, len(emps)))]
-    sales.sort(key=lambda r: (r["sale_date"], r["item_id"]))
+    lots.sort(key=lambda lot: (lot["delivery"], lot["item"].item_id))
+    for number, lot in enumerate(lots, 1):
+        lot["line_id"] = f"RCV{number:05d}"
+    discards.sort(key=lambda row: (row["discard_date"], row["item_id"]))
+    employee_ids = [f"E{1000 + int(num)}" for num in rng.choice(900, 12, replace=False)]
+    for number, row in enumerate(discards, 1):
+        row["scan_id"] = f"DSC{number:05d}"
+        row["employee_id"] = employee_ids[int(rng.integers(0, len(employee_ids)))]
+    sales.sort(key=lambda row: (row["sale_date"], row["item_id"]))
 
-    receiving = [dict(line_id=l["line_id"], item_id=l["item"].item_id,
-                      delivery_date=l["delivery"], received_qty=l["recv"], _unit=l["item"].unit,
-                      expiration_date=l["exp"], _special=l["special"], _lot=l) for l in lots]
+    receiving = [dict(line_id=lot["line_id"], item_id=lot["item"].item_id,
+                      delivery_date=lot["delivery"], received_qty=lot["recv"],
+                      _unit=lot["item"].unit, expiration_date=lot["exp"],
+                      _special=lot["special"], _lot=lot) for lot in lots]
 
     defects, touched = [], set()
 
@@ -343,134 +350,148 @@ def generate(out_dir, n_items=40, weeks=26, seed=42, start=dt.date(2026, 5, 18))
     def count():
         return int(rng.integers(DEFECT_COUNT[0], DEFECT_COUNT[1] + 1))
 
-    for r in discards:
-        if r["_reason"] == "no_matching_stock":
-            touched.add(id(r))
-            log("unmatched_discard", "discards", r["scan_id"], r["item_id"])
+    for row in discards:
+        if row["_reason"] == "no_matching_stock":
+            touched.add(id(row))
+            log("unmatched_discard", "discards", row["scan_id"], row["item_id"])
     # Defect: missing sales days (the row is gone; it is never a zero).
-    cands = [r for r in sales if r["item_id"] not in anchors
-             and start + dt.timedelta(days=14) <= r["sale_date"] <= end]
-    for idx in sorted(rng.choice(len(cands), count(), replace=False), reverse=True):
-        r = cands[int(idx)]
-        sales.remove(r)
-        log("missing_sales_day", "sales", f"{r['item_id']}|{r['sale_date']}")
+    candidates = [row for row in sales if row["item_id"] not in anchors
+                  and start + dt.timedelta(days=14) <= row["sale_date"] <= end]
+    for index in sorted(rng.choice(len(candidates), count(), replace=False), reverse=True):
+        row = candidates[int(index)]
+        sales.remove(row)
+        log("missing_sales_day", "sales", f"{row['item_id']}|{row['sale_date']}")
     # Defect: delivery line with no expiration date.
-    cands = [r for r in receiving if r["item_id"] not in anchors]
-    for idx in rng.choice(len(cands), count(), replace=False):
-        r = cands[int(idx)]
-        touched.add(id(r))
-        log("missing_expiration", "receiving", r["line_id"])
-        r["expiration_date"] = ""
+    candidates = [row for row in receiving if row["item_id"] not in anchors]
+    for index in rng.choice(len(candidates), count(), replace=False):
+        row = candidates[int(index)]
+        touched.add(id(row))
+        log("missing_expiration", "receiving", row["line_id"])
+        row["expiration_date"] = ""
     # Defect: malformed rows (corrupted in place, original value logged).
-    feeds = {"sales": (sales, "qty_sold", "sale_date", lambda r: f"{r['item_id']}|{r['sale_date']}"),
-             "receiving": (receiving, "received_qty", "delivery_date", lambda r: r["line_id"]),
-             "discards": (discards, "qty", "discard_date", lambda r: r["scan_id"])}
+    # Per feed: (rows, quantity column, date column, function that builds a row's key).
+    feeds = {"sales": (sales, "qty_sold", "sale_date",
+                       lambda row: f"{row['item_id']}|{row['sale_date']}"),
+             "receiving": (receiving, "received_qty", "delivery_date",
+                           lambda row: row["line_id"]),
+             "discards": (discards, "qty", "discard_date", lambda row: row["scan_id"])}
     kinds = ["negative_qty", "non_numeric_qty", "bad_date", "blank_item_id"]
-    for n in range(count()):
-        feed = list(feeds)[n % 3]
-        rows, qf, df, keyf = feeds[feed]
-        pool = [r for r in rows if r["item_id"] not in anchors and id(r) not in touched
-                and not r.get("_special")]
-        r = pool[int(rng.integers(0, len(pool)))]
-        touched.add(id(r))
+    for number in range(count()):
+        feed = list(feeds)[number % 3]
+        rows, qty_field, date_field, key_of = feeds[feed]
+        pool = [row for row in rows if row["item_id"] not in anchors and id(row) not in touched
+                and not row.get("_special")]
+        row = pool[int(rng.integers(0, len(pool)))]
+        touched.add(id(row))
         kind = kinds[int(rng.integers(0, len(kinds)))]
-        key = keyf(r)
+        key = key_of(row)
         if kind == "negative_qty":
-            r["_bad"] = (qf, "-" + (qty_str(r["_unit"], r[qf]) if r[qf] else "1"))
+            row["_bad"] = (qty_field,
+                           "-" + (qty_str(row["_unit"], row[qty_field]) if row[qty_field] else "1"))
         elif kind == "non_numeric_qty":
-            r["_bad"] = (qf, "abc")
+            row["_bad"] = (qty_field, "abc")
         elif kind == "bad_date":
-            r["_bad"] = (df, "2026-13-45")
+            row["_bad"] = (date_field, "2026-13-45")
         else:
-            r["_bad"] = ("item_id", "")
-        log("malformed_row", feed, key, f"{kind} (was {r[r['_bad'][0]]})")
+            row["_bad"] = ("item_id", "")
+        log("malformed_row", feed, key, f"{kind} (was {row[row['_bad'][0]]})")
 
-    def render(rows, qf, dfields):
-        res = []
-        for r in rows:
-            d = {k: v for k, v in r.items() if not k.startswith("_")}
-            d[qf] = qty_str(r["_unit"], r[qf])
-            for f in dfields:
-                d[f] = d[f].isoformat() if hasattr(d[f], "isoformat") else d[f]
-            if "_bad" in r:
-                d[r["_bad"][0]] = r["_bad"][1]
-            res.append(d)
-        return res
+    def render(rows, qty_field, date_fields):
+        rendered = []
+        for row in rows:
+            out_row = {key: value for key, value in row.items() if not key.startswith("_")}
+            out_row[qty_field] = qty_str(row["_unit"], row[qty_field])
+            for field in date_fields:
+                out_row[field] = (out_row[field].isoformat()
+                                  if hasattr(out_row[field], "isoformat") else out_row[field])
+            if "_bad" in row:
+                out_row[row["_bad"][0]] = row["_bad"][1]
+            rendered.append(out_row)
+        return rendered
 
-    write_csv(out / "items.csv", ["item_id", "description", "selling_unit"],
+    write_csv(out_path / "items.csv", ["item_id", "description", "selling_unit"],
               [dict(item_id=i.item_id, description=i.name, selling_unit=i.unit) for i in items])
-    write_csv(out / "receiving.csv",
+    write_csv(out_path / "receiving.csv",
               ["line_id", "item_id", "delivery_date", "received_qty", "expiration_date"],
               render(receiving, "received_qty", ["delivery_date", "expiration_date"]))
-    write_csv(out / "sales.csv", ["item_id", "sale_date", "qty_sold"],
+    write_csv(out_path / "sales.csv", ["item_id", "sale_date", "qty_sold"],
               render(sales, "qty_sold", ["sale_date"]))
-    write_csv(out / "discards.csv", ["scan_id", "item_id", "discard_date", "qty", "employee_id"],
+    write_csv(out_path / "discards.csv",
+              ["scan_id", "item_id", "discard_date", "qty", "employee_id"],
               render(discards, "qty", ["discard_date"]))
-    write_csv(out / "notes.csv", ["note_id", "note_date", "note_text"],
-              [dict(n, note_date=n["note_date"].isoformat()) for n in notes])
+    write_csv(out_path / "notes.csv", ["note_id", "note_date", "note_text"],
+              [dict(note, note_date=note["note_date"].isoformat()) for note in notes])
 
-    t = out / "truth"
-    write_csv(t / "items_truth.csv",
+    truth_dir = out_path / "truth"
+    write_csv(truth_dir / "items_truth.csv",
               ["item_id", "base_demand_units", "weekday_skew_k", "shelf_life_days",
                "first_history_day", "anchor"],
               [dict(item_id=i.item_id, base_demand_units=round(i.base * i.step, 3),
-                    weekday_skew_k=i.k, shelf_life_days=i.shelf,
+                    weekday_skew_k=i.weekday_skew, shelf_life_days=i.shelf,
                     first_history_day=i.first_day.isoformat(), anchor=i.anchor or "")
                for i in items])
-    write_csv(t / "demand_truth.csv",
+    write_csv(truth_dir / "demand_truth.csv",
               ["item_id", "date", "expected_demand", "true_demand", "weekday_mult",
                "holiday_factor", "event_factor"],
-              [dict(item_id=i.item_id, date=d.isoformat(), expected_demand=round(e * i.step, 3),
-                    true_demand=format(q * i.step, "g"), weekday_mult=w, holiday_factor=h,
-                    event_factor=round(v, 4))
-               for s in sims for (i, d, e, q, w, h, v) in s["demand"]])
-    write_csv(t / "lots_truth.csv",
+              [dict(item_id=item.item_id, date=day.isoformat(),
+                    expected_demand=round(expected * item.step, 3),
+                    true_demand=format(true_demand * item.step, "g"),
+                    weekday_mult=weekday_mult, holiday_factor=holiday_factor,
+                    event_factor=round(event_factor, 4))
+               for sim in sims
+               for (item, day, expected, true_demand, weekday_mult, holiday_factor,
+                    event_factor) in sim["demand"]])
+    write_csv(truth_dir / "lots_truth.csv",
               ["line_id", "item_id", "delivery_date", "expiration_date", "received", "sold",
                "discarded", "remaining", "hand_placed"],
-              [dict(line_id=l["line_id"], item_id=l["item"].item_id,
-                    delivery_date=l["delivery"].isoformat(), expiration_date=l["exp"].isoformat(),
-                    received=qty_str(l["item"].unit, l["recv"]),
-                    sold=qty_str(l["item"].unit, l["sold"]),
-                    discarded=qty_str(l["item"].unit, l["discarded"]),
-                    remaining=qty_str(l["item"].unit, l["recv"] - l["sold"] - l["discarded"]),
-                    hand_placed=l["special"]) for l in lots])
-    write_csv(t / "discards_truth.csv", ["scan_id", "reason", "source_lines"],
-              [dict(scan_id=r["scan_id"], reason=r["_reason"],
-                    source_lines=";".join(f"{l['line_id']}:{qty_str(r['_unit'], n)}"
-                                          for l, n in r["_src"])) for r in discards])
-    write_csv(t / "stockouts_truth.csv", ["item_id", "date", "unmet_demand"],
-              [dict(item_id=i.item_id, date=d.isoformat(), unmet_demand=format(q * i.step, "g"))
-               for s in sims for (i, d, q) in s["stockouts"]])
-    write_csv(t / "events_truth.csv",
+              [dict(line_id=lot["line_id"], item_id=lot["item"].item_id,
+                    delivery_date=lot["delivery"].isoformat(),
+                    expiration_date=lot["exp"].isoformat(),
+                    received=qty_str(lot["item"].unit, lot["recv"]),
+                    sold=qty_str(lot["item"].unit, lot["sold"]),
+                    discarded=qty_str(lot["item"].unit, lot["discarded"]),
+                    remaining=qty_str(lot["item"].unit,
+                                      lot["recv"] - lot["sold"] - lot["discarded"]),
+                    hand_placed=lot["special"]) for lot in lots])
+    write_csv(truth_dir / "discards_truth.csv", ["scan_id", "reason", "source_lines"],
+              [dict(scan_id=row["scan_id"], reason=row["_reason"],
+                    source_lines=";".join(f"{lot['line_id']}:{qty_str(row['_unit'], amount)}"
+                                          for lot, amount in row["_src"])) for row in discards])
+    write_csv(truth_dir / "stockouts_truth.csv", ["item_id", "date", "unmet_demand"],
+              [dict(item_id=item.item_id, date=day.isoformat(),
+                    unmet_demand=format(unmet * item.step, "g"))
+               for sim in sims for (item, day, unmet) in sim["stockouts"]])
+    write_csv(truth_dir / "events_truth.csv",
               ["note_id", "label", "event_type", "event_date", "multiplier", "days_affected",
                "scenario"],
-              [dict(n, event_date=n["event_date"].isoformat() if n["event_date"] else "")
-               for n in notes])
-    write_csv(t / "defects.csv", ["defect_type", "feed", "row_key", "detail"], defects)
-    with open(t / "scenarios.json", "w", encoding="utf-8") as fh:
+              [dict(note, event_date=note["event_date"].isoformat() if note["event_date"] else "")
+               for note in notes])
+    write_csv(truth_dir / "defects.csv", ["defect_type", "feed", "row_key", "detail"], defects)
+    with open(truth_dir / "scenarios.json", "w", encoding="utf-8") as json_file:
         json.dump({
             "as_of": as_of.isoformat(), "history_end": end.isoformat(),
             "S1": "12 lb lot expiring as_of+5, demand 1.6 lb/day",
             "S2": "lot A 6 lb expiring as_of+2, lot B 8 lb expiring as_of+6, demand 2 lb/day",
             "S3": f"9 lb lot expiring {sunday}, playoff game note dated as_of for {friday}, "
-                  "demand 1.5 lb/day (my choice, not in the spec)"}, fh, indent=2)
+                  "demand 1.5 lb/day (my choice, not in the spec)"}, json_file, indent=2)
 
     summary = defaultdict(int)
-    for d in defects:
-        summary[d["defect_type"]] += 1
+    for defect in defects:
+        summary[defect["defect_type"]] += 1
     return dict(as_of=as_of.isoformat(), items=len(items), sales_rows=len(sales),
                 lots=len(lots), discards=len(discards), notes=len(notes), defects=dict(summary))
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--items", type=int, default=40)
-    p.add_argument("--weeks", type=int, default=26)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--start", type=dt.date.fromisoformat, default=dt.date(2026, 5, 18))
-    p.add_argument("--out", default="data/generated")
-    a = p.parse_args()
-    print(json.dumps(generate(a.out, a.items, a.weeks, a.seed, a.start), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--items", type=int, default=40)
+    parser.add_argument("--weeks", type=int, default=26)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--start", type=dt.date.fromisoformat, default=dt.date(2026, 5, 18))
+    parser.add_argument("--out", default="data/generated")
+    args = parser.parse_args()
+    print(json.dumps(generate(args.out, args.items, args.weeks, args.seed, args.start),
+                     indent=2))
 
 
 if __name__ == "__main__":
