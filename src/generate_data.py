@@ -22,31 +22,36 @@ from pathlib import Path
 
 import holidays
 import numpy as np
+import yaml
 
 # ---------------------------------------------------------------- spec values
-WEEKDAY = [0.85, 0.85, 0.90, 0.95, 1.20, 1.35, 0.90]  # Mon..Sun
-SKEW_GROUPS = [(1.5, 0.25), (1.0, 0.50), (0.0, 0.25)]  # (weekday_skew, share of items)
-NOISE_RANGE = (0.10, 0.15)
-SHELF_SHORT = (3, 5)       # days
-SHELF_LONG = (6, 10)       # days
-SHORT_SHELF_SHARE = 0.2    # share of items drawn from SHELF_SHORT (was 0.4: about 7% stockouts)
-DELIVERY_GAP = (4, 6)      # days between deliveries
-DELIVERY_SIZE = (0.95, 1.35)  # delivery qty = base demand x min(gap, shelf) x this multiplier
-STEP = {"lb": 0.25, "ct": 1.0}
+# Numeric parameters live in data/generator_config.yaml (explained there). They are
+# read once at import, so changing the file changes the generated data.
+CONFIG_PATH = Path(__file__).resolve().parent.parent / "data" / "generator_config.yaml"
+with open(CONFIG_PATH, encoding="utf-8") as config_file:
+    _config = yaml.safe_load(config_file)
 
-HOLIDAY_LIFT = {"Memorial": 1.40, "Independence": 1.40, "Labor": 1.40,
-                "Thanksgiving": 1.50, "Christmas": 1.50}
-HOLIDAY_DIP_AFTER = ("Thanksgiving", "Christmas")  # x0.70 the next day
-PRE_HOLIDAY_RAMP = 1.15
-DIP = 0.70
-
+WEEKDAY = _config["weekday"]                     # Mon..Sun
+NOISE_RANGE = _config["noise_range"]
+SHELF_SHORT = _config["shelf_short"]             # days
+SHELF_LONG = _config["shelf_long"]               # days
+SHORT_SHELF_SHARE = _config["short_shelf_share"]
+DELIVERY_GAP = _config["delivery_gap"]           # days between deliveries
+DELIVERY_SIZE = _config["delivery_size"]         # x base demand x min(gap, shelf)
+STEP = _config["step"]
+HOLIDAY_LIFT = _config["holiday_lift"]
+HOLIDAY_DIP_AFTER = _config["holiday_dip_after"]
+PRE_HOLIDAY_RAMP = _config["pre_holiday_ramp"]
+DIP = _config["dip"]
 # type: (multiplier, also applies the day before)
-EVENT_EFFECT = {"home_game": (1.25, True), "festival": (1.30, False),
-                "severe_weather": (0.80, False), "promotion": (1.15, False)}
-EVENT_COUNTS = {"home_game": 7, "festival": 5, "severe_weather": 4, "promotion": 4}
-N_NON_EVENT, N_AMBIGUOUS = 10, 5
-DEFECT_COUNT = (3, 5)      # inclusive, per defect type
-DAMAGE_RATE = 0.01         # chance per item-day of a random extra discard
+EVENT_EFFECT = {event_type: (effect["multiplier"], effect["also_day_before"])
+                for event_type, effect in _config["event_effect"].items()}
+EVENT_COUNTS = _config["event_counts"]
+N_NON_EVENT = _config["n_non_event_notes"]
+N_AMBIGUOUS = _config["n_ambiguous_notes"]
+DEFECT_COUNT = _config["defect_count"]           # inclusive, per defect type
+DAMAGE_RATE = _config["damage_rate"]             # chance per item-day of a random extra discard
+
 S3_NOTE = "high school playoff game Friday night."
 
 POOL = (

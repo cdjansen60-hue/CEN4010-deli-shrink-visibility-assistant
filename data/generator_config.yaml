@@ -1,0 +1,61 @@
+# Parameters for the synthetic data generator (src/generate_data.py).
+# Starting values from docs/synthetic-data-spec.md, to be tuned against the backtest.
+# Item names, note wording, and the S1 to S3 scenario lots stay in the code.
+
+# Demand multiplier by weekday, Monday first.
+weekday: [0.85, 0.85, 0.90, 0.95, 1.20, 1.35, 0.90]
+
+# Day-to-day noise: each item draws its noise level from this range (standard deviation,
+# as a fraction of expected demand).
+noise_range: [0.10, 0.15]
+
+# Shelf life in days. short_shelf_share is the share of items drawn from shelf_short;
+# the rest are drawn from shelf_long. Lowered from 0.4 to 0.2 on 2026-11-27 because
+# short-life items caused most stockouts (about 7% of item-days at 0.4).
+shelf_short: [3, 5]
+shelf_long: [6, 10]
+short_shelf_share: 0.2
+
+# Days between deliveries (inclusive range).
+delivery_gap: [4, 6]
+
+# Delivery quantity = base demand x min(gap, shelf life) x a draw from this range.
+# Raising it cuts stockouts but raises waste quickly (waste target is 5 to 8%).
+delivery_size: [0.95, 1.35]
+
+# Smallest sellable amount per selling unit.
+step:
+  lb: 0.25
+  ct: 1.0
+
+# Holidays, matched by a word in the `holidays` package name.
+holiday_lift:
+  Memorial: 1.40
+  Independence: 1.40
+  Labor: 1.40
+  Thanksgiving: 1.50
+  Christmas: 1.50
+holiday_dip_after: [Thanksgiving, Christmas]  # these get a dip the next day
+dip: 0.70
+pre_holiday_ramp: 1.15                        # the day before each lift holiday
+
+# Events: demand multiplier, and whether the day before is affected too.
+event_effect:
+  home_game:      {multiplier: 1.25, also_day_before: true}
+  festival:       {multiplier: 1.30, also_day_before: false}
+  severe_weather: {multiplier: 0.80, also_day_before: false}
+  promotion:      {multiplier: 1.15, also_day_before: false}
+
+# How many of each event type are generated.
+event_counts:
+  home_game: 7
+  festival: 5
+  severe_weather: 4
+  promotion: 4
+
+# Notes that are not events. Capped by the number of wordings in the code (10 and 5).
+n_non_event_notes: 10
+n_ambiguous_notes: 5
+
+defect_count: [3, 5]    # inclusive, per defect type
+damage_rate: 0.01       # chance per item-day of a random extra discard
