@@ -27,9 +27,11 @@ import numpy as np
 WEEKDAY = [0.85, 0.85, 0.90, 0.95, 1.20, 1.35, 0.90]  # Mon..Sun
 SKEW_GROUPS = [(1.5, 0.25), (1.0, 0.50), (0.0, 0.25)]  # (weekday_skew, share of items)
 NOISE_RANGE = (0.10, 0.15)
-SHELF_SHORT = (3, 5)       # 40% of items
-SHELF_LONG = (6, 10)       # 60% of items
+SHELF_SHORT = (3, 5)       # days
+SHELF_LONG = (6, 10)       # days
+SHORT_SHELF_SHARE = 0.2    # share of items drawn from SHELF_SHORT (was 0.4: about 7% stockouts)
 DELIVERY_GAP = (4, 6)      # days between deliveries
+DELIVERY_SIZE = (0.95, 1.35)  # delivery qty = base demand x min(gap, shelf) x this multiplier
 STEP = {"lb": 0.25, "ct": 1.0}
 
 HOLIDAY_LIFT = {"Memorial": 1.40, "Independence": 1.40, "Labor": 1.40,
@@ -134,7 +136,7 @@ def make_items(rng, n_items, start, end, weeks):
         name, unit = POOL[order[i]] if i < len(POOL) else (
             f"Deli item {i + 1:03d}", ["lb", "ct"][int(rng.integers(0, 2))])
         low, high = (3, 14) if unit == "lb" else (8, 36)
-        shelf = int(rng.integers(SHELF_SHORT[0], SHELF_SHORT[1] + 1)) if rng.random() < 0.4 \
+        shelf = int(rng.integers(SHELF_SHORT[0], SHELF_SHORT[1] + 1)) if rng.random() < SHORT_SHELF_SHARE \
             else int(rng.integers(SHELF_LONG[0], SHELF_LONG[1] + 1))
         first = start
         if i in short_hist:
@@ -243,7 +245,7 @@ def simulate_item(item, end, holiday_by_day, event_by_day, rng):
         if day == next_delivery:
             gap = int(rng.integers(DELIVERY_GAP[0], DELIVERY_GAP[1] + 1))
             next_delivery = day + dt.timedelta(days=gap)
-            qty = max(1, int(round(item.base * min(gap, item.shelf) * rng.uniform(0.95, 1.35))))
+            qty = max(1, int(round(item.base * min(gap, item.shelf) * rng.uniform(*DELIVERY_SIZE))))
             # Anchors stop regular deliveries so their hand-placed lots are the only open stock.
             if item.anchor is None or day <= end - dt.timedelta(days=item.shelf):
                 lot = dict(item=item, delivery=day, exp=day + dt.timedelta(days=item.shelf),
