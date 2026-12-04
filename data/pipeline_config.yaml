@@ -1,0 +1,23 @@
+# Parameters for the daily pipeline (src/pipeline_config.py reads this file).
+# Starting values from the design report, Section 4.2, to be tuned against the backtest.
+# The generator has its own file, data/generator_config.yaml.
+
+# Baseline forecast: mean of the last N same-weekday sales values. The same window is
+# the period in which a run of missing sales days suppresses an item's flags.
+baseline_weeks: 4
+
+# An item with less history than this gets no forecast ("insufficient history").
+min_history_weeks: 4
+
+# Forecast horizon: days from the as-of date to the latest expiration among lots with
+# stock, capped at this many days.
+horizon_cap_days: 14
+
+# Flag threshold: projected unsold of at least the larger of flag_min_units (in the
+# item's selling unit) or flag_fraction of the lot's received quantity.
+flag_min_units: 1
+flag_fraction: 0.10
+
+# This many consecutive missing sales days inside the baseline window suppress new flags
+# for the item. A single missing day is skipped by the baseline and labeled.
+gap_suppress_days: 2
