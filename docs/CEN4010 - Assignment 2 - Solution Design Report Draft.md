@@ -192,9 +192,9 @@ Initial values are starting points to tune against the prototype backtest.
 | Training window | At least 8 weeks of daily sales, retrained weekly. An item with fewer than 4 weeks of history gets no forecast and shows "insufficient history." |
 | Projected unsold | For each lot, estimated stock minus forecast demand consumed from that lot before it expires, taking lots in expiration order. |
 | Flag threshold | Projected unsold of at least the larger of 1 selling unit or 10% of the lot's received quantity. |
-| Missing sales | A missing day is never zero. One missing day carries the forecast forward with a data-gap label. Two or more consecutive days suppress new flags for that item and raise an exception. |
+| Missing sales | A missing day is never zero. Every missing day is recorded as a data gap, and each run of consecutive missing days raises an exception. One missing day carries the forecast forward with a data-gap label. Two or more consecutive days suppress new flags for that item. |
 | Missing expiration date | The lot is excluded from flagging and listed in the exception queue. |
-| Unmatched discard | A discard that matches no item goes to the exception queue and is not counted. |
+| Unmatched discard | A discard whose item is blank or unknown goes to the exception queue and is not counted. A discard for a known item that has no stock to allocate it to on that date also goes to the exception queue and is not counted. |
 | Context unavailable | The forecast runs without it, and flags are labeled "context signals unavailable." |
 | Discard validation | Weekly, per item: projected unsold against discarded quantity. No lot-level confirmation is claimed, because discard scans carry no expiration date. |
 
@@ -434,3 +434,5 @@ I used Claude as an assistant for problem selection, drafting, and consistency c
 | NFR-6 limits runtime GenAI to the event interpreter, sending only note text | Keeps store data away from an external model. | 7.2 and 8.3. |
 | NFR-9 added (review status) | Assignment 2 lists review status as a quality attribute. | Section 5, 8.4, E7. |
 | Executive Summary rewritten; Sections 6 to 8 added | Assignment 2 deliverable. | Sections 1 and 6 to 8. |
+| Missing-sales rule: an exception for every run of missing days | E2 and FR-2 expect an exception for one missing day, but 4.2 raised one only for two or more. | 4.2, E2. Step 3 still applies the one-day versus two-or-more flag rule using the stored run length. |
+| Unmatched discard split into unknown item (caught at ingestion) and no stock to allocate (caught at stock estimation) | The generator injects discards for known items with no stock, which ingestion alone cannot detect. | 4.2, C1, and the stock-estimation step (C5). |
