@@ -12,6 +12,9 @@ INVALID_ROW = "invalid_row"
 MISSING_EXPIRATION = "missing_expiration"
 MISSING_SALES_DAY = "missing_sales_day"
 CONFLICT = "conflict"
+# Exception types written by the stock estimate (step 3).
+UNMATCHED_DISCARD = "unmatched_discard"
+SALES_EXCEED_STOCK = "sales_exceed_stock"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS source_file (
@@ -101,3 +104,15 @@ def record_exception(connection, exception_type, record_ref, reason, source_file
         "INSERT INTO exception (type, source_file_id, record_ref, reason, created_at) "
         "VALUES (?, ?, ?, ?, ?)",
         (exception_type, source_file_id, record_ref, reason, now_text()))
+
+
+def record_exception_once(connection, exception_type, record_ref, reason, source_file_id=None):
+    """Like record_exception, but skips a type and record_ref already in the queue (open or
+    resolved), so a daily re-run does not repeat itself. Returns True if a row was added."""
+    already_raised = connection.execute(
+        "SELECT 1 FROM exception WHERE type = ? AND record_ref = ?",
+        (exception_type, record_ref)).fetchone()
+    if already_raised:
+        return False
+    record_exception(connection, exception_type, record_ref, reason, source_file_id)
+    return True

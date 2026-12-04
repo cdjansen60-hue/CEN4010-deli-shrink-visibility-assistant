@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from src.db import (CONFLICT, FILE_ERROR, INVALID_ROW, MISSING_EXPIRATION, MISSING_SALES_DAY,
-                    connect, initialize, now_text, record_exception)
+                    connect, initialize, now_text, record_exception, record_exception_once)
 
 
 class RowError(Exception):
@@ -249,17 +249,11 @@ def detect_gaps(connection, source_file_id=None):
 
 
 def record_gap_run(connection, item_id, first_day, last_day, source_file_id):
-    record_ref = f"{item_id}|{first_day}|{last_day}"
-    already_raised = connection.execute(
-        "SELECT 1 FROM exception WHERE type = ? AND record_ref = ?",
-        (MISSING_SALES_DAY, record_ref)).fetchone()
-    if already_raised:
-        return
     run_length = (last_day - first_day).days + 1
     plural = "day" if run_length == 1 else "consecutive days"
-    record_exception(connection, MISSING_SALES_DAY, record_ref,
-                     f"{run_length} {plural} of sales missing, {first_day} to {last_day}",
-                     source_file_id)
+    record_exception_once(connection, MISSING_SALES_DAY, f"{item_id}|{first_day}|{last_day}",
+                          f"{run_length} {plural} of sales missing, {first_day} to {last_day}",
+                          source_file_id)
 
 
 # ------------------------------------------------------------------- entry
