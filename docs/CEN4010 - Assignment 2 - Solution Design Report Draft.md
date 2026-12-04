@@ -188,12 +188,13 @@ Initial values are starting points to tune against the prototype backtest.
 | Rule | Definition |
 |---|---|
 | Estimated lot stock | Received quantity, minus sales allocated oldest-expiration-first (assumes FIFO), minus discards. Discard scans carry no expiration date, so each discard is allocated to the oldest lot with stock. |
-| Forecast horizon | Days from today to the latest expiration date among lots with stock, capped at 14 days. |
+| Forecast horizon | Days from today to the latest expiration date among lots with stock, capped at 14 days. A lot that expires after the horizon is not evaluated until its expiration date falls inside it. |
 | Training window | At least 8 weeks of daily sales, retrained weekly. An item with fewer than 4 weeks of history gets no forecast and shows "insufficient history." |
+| Baseline forecast | Mean of the last 4 same-weekday sales values. A day with a data gap, or a day on which the item had no estimated stock at opening, is skipped and never counted as zero. |
 | Projected unsold | For each lot, estimated stock minus forecast demand consumed from that lot before it expires, taking lots in expiration order. |
 | Flag threshold | Projected unsold of at least the larger of 1 selling unit or 10% of the lot's received quantity. |
-| Missing sales | A missing day is never zero. Every missing day is recorded as a data gap, and each run of consecutive missing days raises an exception. One missing day carries the forecast forward with a data-gap label. Two or more consecutive days suppress new flags for that item. |
-| Missing expiration date | The lot is excluded from flagging and listed in the exception queue. |
+| Missing sales | A missing day is never zero. Every missing day is recorded as a data gap, and each run of consecutive missing days raises an exception. One missing day carries the forecast forward with a data-gap label. Two or more consecutive days within the last 4 weeks suppress new flags for that item. |
+| Missing expiration date | The lot is excluded from flagging and listed in the exception queue. Its stock still counts in the stock estimate, after all lots that have an expiration date. |
 | Unmatched discard | A discard whose item is blank or unknown goes to the exception queue and is not counted. A discard for a known item that has no stock to allocate it to on that date also goes to the exception queue and is not counted. |
 | Context unavailable | The forecast runs without it, and flags are labeled "context signals unavailable." |
 | Discard validation | Weekly, per item: projected unsold against discarded quantity. No lot-level confirmation is claimed, because discard scans carry no expiration date. |
@@ -436,3 +437,7 @@ I used Claude as an assistant for problem selection, drafting, and consistency c
 | Executive Summary rewritten; Sections 6 to 8 added | Assignment 2 deliverable. | Sections 1 and 6 to 8. |
 | Missing-sales rule: an exception for every run of missing days | E2 and FR-2 expect an exception for one missing day, but 4.2 raised one only for two or more. | 4.2, E2. Step 3 still applies the one-day versus two-or-more flag rule using the stored run length. |
 | Unmatched discard split into unknown item (caught at ingestion) and no stock to allocate (caught at stock estimation) | The generator injects discards for known items with no stock, which ingestion alone cannot detect. | 4.2, C1, and the stock-estimation step (C5). |
+| Baseline forecast skips days with no estimated stock | Days with no stock are stored as zero sales and would pull the same-weekday average below true demand. | 4.2 and the baseline forecast (C4). Days when stock ran out partway through the day are still included, so the baseline can still understate demand for items that sell out. |
+| Flag suppression for missing sales counts runs within the last 4 weeks | The rule did not say which missing days count, and only the days the forecast uses can affect it. | 4.2 (Missing sales), C5. |
+| Lots without an expiration date count in the stock estimate, last in allocation order | Leaving them out would make real sales and discards look unmatched. | 4.2 (Missing expiration date), C5. |
+| Lots expiring beyond the 14-day horizon are not evaluated | The forecast cannot project a lot to its expiration date past the cap, and the rule did not say what to do with such a lot. | 4.2 (Forecast horizon), C5. |

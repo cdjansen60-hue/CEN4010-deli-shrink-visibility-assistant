@@ -1,6 +1,6 @@
 # Step 3 Design Draft: Baseline Forecast and Lot Risk Engine (C5)
 
-Draft for Caleb's review, written 2026-12-04 from the design report (Sections 4.2, 7.3, 8.1, 8.2, scenarios S1 and S2) and the generator's code. Nothing in step 3 is built yet. Decisions D1 to D5 in Section 3 were settled on 2026-12-04 (D1 changed the generator, see below).
+Draft for Caleb's review, written 2026-12-04 from the design report (Sections 4.2, 7.3, 8.1, 8.2, scenarios S1 and S2) and the generator's code. Decisions D1 to D5 in Section 3 were settled on 2026-12-04 (D1 changed the generator, see below). The code is drafted and tested.
 
 ## 1. What step 3 delivers
 
@@ -32,7 +32,7 @@ Not in scope: the ML forecast and backtest (step 4), events and the interpreter,
 
 `flag` stores the allocation assumption as text and the forecast rows it used, so FR-7 and E13 only need the dashboard in step 6.
 
-**Layout.** `src/stock.py` (replay and allocation), `src/baseline.py`, `src/risk.py` (projection, flags, ranking), `src/pipeline_config.py`, and a command `python -m src.run_risk --db data/deli.db`.
+**Layout.** `src/stock.py` (replay and allocation), `src/baseline.py`, `src/risk.py` (projection, flags, ranking), `src/pipeline_config.py`, and a command `python -m src.risk --db data/deli.db` (the risk engine's own entry point, until a daily pipeline command exists).
 
 **Configurable values** (starting values, to tune against the backtest): baseline window 4 weeks, minimum history 4 weeks, horizon cap 14 days, flag minimum 1 unit, flag fraction 0.10, gap suppression 2 days.
 
@@ -57,6 +57,15 @@ Not in scope: the ML forecast and backtest (step 4), events and the interpreter,
 - A lot expiring after the horizon cap is not evaluated and is noted as "beyond horizon".
 - A sale larger than the stock the replay holds is capped at the stock and raises a `sales_exceed_stock` exception.
 - The threshold's "1 selling unit" means 1.0 in the item's unit (1 lb for S1 and S2).
+
+**Choices made while drafting the stock replay (`src/stock.py`), accepted by Caleb on 2026-12-04:**
+
+- A discard larger than the stock on hand takes what exists, and the shortfall raises `unmatched_discard`. The report only covers a discard with no stock at all.
+- What is left of an expired lot stays on the books until a discard scan removes it. It is not sellable, but a later discard goes to it first because it is the oldest. There is no time limit on that.
+- Within one day the order is: receipts, sales, then discards. Sales never touch an expired lot.
+- The exception queue keeps one row per type and record, so a daily re-run does not repeat itself. A resolved exception also blocks a repeat.
+
+**Known limit found while testing the replay.** A lost sales row (a missing day or a rejected row) or a lost delivery leaves the estimate wrong for that item from then on. A lost sale leaves phantom stock that can hide a later no-stock discard. On the generated data, the replay matched the generator's per-lot truth on every item with no injected defect, and caught every injected no-stock discard on items with no other defect. Of 36 injected no-stock discards across nine runs, 31 were caught; the other 5 were on items that also had lost sales or deliveries.
 
 ## 4. Test plan
 
