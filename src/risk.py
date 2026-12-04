@@ -6,9 +6,16 @@ date; a lot with no expiration date comes last). A lot's projected unsold quanti
 still holds when its last sellable day is over. A lot is flagged when that is at least the
 larger of flag_min_units or flag_fraction of its received quantity.
 
-Lots with no expiration date, lots expiring beyond the horizon cap, and items with no usable
-forecast or with their flags suppressed are not flagged; they are returned as skipped.
-Everything written is a tier 2 projection.
+Which forecast supplies the demand is decided by the latest backtest (NFR-8): the model if it
+was no worse than the baseline, otherwise the baseline. With the model, a lot is flagged on
+the 50th percentile projection and the projection is repeated on the 90th and 10th percentile
+demand to give the flag's low and high. If the model is unavailable or fails, the run uses the
+baseline and says so. The baseline's own data checks (enough history, a usable value for every
+weekday, no run of missing days) apply to an item whichever forecast supplies the numbers.
+
+Lots with no expiration date, lots expiring beyond the horizon cap, and items that fail those
+checks are not flagged; they are returned as skipped. Everything written is a tier 2
+projection.
 
 Usage:
     python -m src.risk --db data/deli.db
@@ -19,15 +26,18 @@ import argparse
 import datetime as dt
 from dataclasses import dataclass, field
 
+from src.backtest import ensure_backtest
 from src.baseline import baseline_all
-from src.db import connect, initialize, now_text
+from src.db import MODEL_FAILURE, connect, initialize, now_text, record_exception_once
+from src.forecast import ModelUnavailable, load_inputs, train_model, training_cutoff
 from src.pipeline_config import load_config
 from src.stock import EPSILON, as_of_date, replay_all
 
 ALLOCATION_ASSUMPTION = ("Sales are allocated to the oldest expiration first (FIFO is assumed); "
                          "discards are allocated to the oldest lot with stock; lots with no "
                          "expiration date come last.")
-FORECAST_SOURCE = "baseline"
+BASELINE = "baseline"
+MODEL = "model"
 
 
 @dataclass
@@ -49,6 +59,33 @@ class Flag:
     threshold: float
     labels: list = field(default_factory=list)
     rank: int = 0
+    projected_unsold_low: float | None = None      # empty for a baseline flag
+    projected_unsold_high: float | None = None
+    forecast_source: str = BASELINE
+
+
+@dataclass
+class ModelForecast:
+    """One item's model forecast: {date: (10th, 50th, 90th percentile demand)}."""
+    quantiles: dict
+    context_available: bool = True
+
+    def p10_on(self, day):
+        return self.quantiles[day][0]
+
+    def p50_on(self, day):
+        return self.quantiles[day][1]
+
+    def p90_on(self, day):
+        return self.quantiles[day][2]
+
+
+@dataclass
+class ForecastChoice:
+    source: str                    # "model" or "baseline"
+    reason: str
+    model: object = None           # the trained model when source is "model"
+    inputs: object = None
 
 
 @dataclass
@@ -57,6 +94,8 @@ class RunResult:
     as_of: dt.date
     flags: list
     skipped: list              # (item_id, line_id, reason)
+    forecast_source: str = BASELINE
+    forecast_reason: str = ""
 
 
 def project_lots(open_lots, demand_on, as_of, horizon_cap_days):
@@ -100,27 +139,47 @@ def flag_threshold(received_qty, config):
     return max(config.flag_min_units, config.flag_fraction * received_qty)
 
 
-def flag_item(item_id, item_stock, baseline, as_of, config):
-    """Flag one item's lots. Returns (flags, forecast, skipped), where skipped is a list of
-    (line_id, reason)."""
+def flag_item(item_id, item_stock, baseline, as_of, config, forecast=None):
+    """Flag one item's lots. Returns (flags, forecast_days, skipped), where forecast_days is
+    the (date, 50th percentile or baseline demand) pairs looked at and skipped is a list of
+    (line_id, reason).
+
+    baseline gates the item (its data checks) and supplies the demand unless a ModelForecast
+    is given; with one, the flag decision uses its 50th percentile and each flag gets a low
+    (from the 90th percentile demand) and a high (from the 10th).
+    """
     open_lots = item_stock.open_lots(as_of)
     if baseline.status != "ok":
         return [], [], [(lot.line_id, "no_forecast") for lot in open_lots]
-    projections, forecast, beyond_horizon = project_lots(
-        open_lots, baseline.demand_on, as_of, config.horizon_cap_days)
+    demand_on = forecast.p50_on if forecast else baseline.demand_on
+    projections, forecast_days, beyond_horizon = project_lots(
+        open_lots, demand_on, as_of, config.horizon_cap_days)
     skipped = [(lot.line_id, "no_expiration") for lot in open_lots if lot.expiration_date is None]
     skipped += [(lot.line_id, "beyond_horizon") for lot in beyond_horizon]
     if baseline.suppress_flags:
         skipped += [(projection.line_id, "flags_suppressed") for projection in projections]
-        return [], forecast, skipped
+        return [], forecast_days, skipped
+
+    low, high, source, labels = {}, {}, BASELINE, list(baseline.labels)
+    if forecast:
+        source = MODEL
+        if not forecast.context_available:
+            labels.append("context signals unavailable")
+        for demand_function, found in ((forecast.p90_on, low), (forecast.p10_on, high)):
+            for projection in project_lots(open_lots, demand_function, as_of,
+                                           config.horizon_cap_days)[0]:
+                found[projection.line_id] = projection.projected_unsold
     flags = []
     for projection in projections:
         threshold = flag_threshold(projection.received_qty, config)
         if projection.projected_unsold >= threshold - EPSILON:
             flags.append(Flag(item_id, projection.line_id, projection.days_to_expiration,
                               projection.estimated_stock, projection.projected_unsold,
-                              threshold, list(baseline.labels)))
-    return flags, forecast, skipped
+                              threshold, list(labels),
+                              projected_unsold_low=low.get(projection.line_id),
+                              projected_unsold_high=high.get(projection.line_id),
+                              forecast_source=source))
+    return flags, forecast_days, skipped
 
 
 def rank_flags(flags):
@@ -132,40 +191,90 @@ def rank_flags(flags):
     return ranked
 
 
+def choose_forecast(connection, stock, as_of, config):
+    """Decide which forecast this run uses (NFR-8) and train the model if it is the model.
+
+    The latest backtest decides. A model that cannot be built for lack of history gives the
+    baseline with the reason; any other failure gives the baseline, the reason, and an
+    exception in the queue, so a forecast failure never silences the flags.
+    """
+    inputs = None
+    try:
+        inputs = load_inputs(connection, stock, as_of, config)
+        backtest = ensure_backtest(connection, inputs, as_of, config)
+        if backtest.chosen_source != MODEL:
+            return ForecastChoice(BASELINE, backtest.reason, inputs=inputs)
+        model = train_model(inputs, training_cutoff(as_of), config)
+        return ForecastChoice(MODEL, backtest.reason, model, inputs)
+    except ModelUnavailable as error:
+        return ForecastChoice(BASELINE, f"model unavailable: {error}", inputs=inputs)
+    except Exception as error:                      # noqa: BLE001 - any failure falls back
+        reason = f"model forecast failed ({type(error).__name__}: {error}); baseline used"
+        with connection:
+            record_exception_once(connection, MODEL_FAILURE, as_of.isoformat(), reason)
+        return ForecastChoice(BASELINE, reason, inputs=inputs)
+
+
+def model_forecasts(choice, stock, as_of, config):
+    """{item_id: ModelForecast} for the days from the as-of date through the horizon cap."""
+    if choice.source != MODEL:
+        return {}
+    days = [as_of + dt.timedelta(days=offset) for offset in range(config.horizon_cap_days)]
+    forecasts = {}
+    for item_id in stock:
+        predictions = choice.model.predict(item_id, days, choice.inputs)
+        if predictions is not None:
+            forecasts[item_id] = ModelForecast(dict(zip(days, predictions)),
+                                               choice.inputs.context_available)
+    return forecasts
+
+
 def run_risk(connection, config, as_of=None):
-    """Run the stock replay, the baseline forecast and the risk engine on the data store and
-    write the run, its forecasts and its ranked flags. Returns a RunResult."""
+    """Run the stock replay, the forecasts and the risk engine on the data store and write the
+    run, its forecasts and its ranked flags. Returns a RunResult."""
     as_of = as_of or as_of_date(connection)
     if as_of is None:
         raise ValueError("no sales are loaded, so there is no as-of date")
     stock = replay_all(connection, as_of)
     baselines = baseline_all(connection, stock, as_of, config)
+    choice = choose_forecast(connection, stock, as_of, config)
+    forecasts = model_forecasts(choice, stock, as_of, config)
 
-    all_flags, all_forecasts, all_skipped = [], {}, []
+    all_flags, forecast_rows, all_skipped = [], [], []
     for item_id in sorted(stock):
-        flags, forecast, skipped = flag_item(item_id, stock[item_id], baselines[item_id],
-                                             as_of, config)
+        flags, forecast_days, skipped = flag_item(item_id, stock[item_id], baselines[item_id],
+                                                  as_of, config, forecasts.get(item_id))
         all_flags += flags
-        all_forecasts[item_id] = forecast
         all_skipped += [(item_id, line_id, reason) for line_id, reason in skipped]
+        model_item = forecasts.get(item_id)
+        for day, _ in forecast_days:
+            percentiles = model_item.quantiles[day] if model_item else (None, None, None)
+            forecast_rows.append((item_id, day.isoformat(), baselines[item_id].demand_on(day),
+                                  *percentiles, choice.model.version if model_item else None))
     ranked = rank_flags(all_flags)
 
     with connection:
         run_id = connection.execute(
-            "INSERT INTO run (as_of, started_at, forecast_source) VALUES (?, ?, ?)",
-            (as_of.isoformat(), now_text(), FORECAST_SOURCE)).lastrowid
+            "INSERT INTO run (as_of, started_at, forecast_source, forecast_reason, "
+            "model_version, training_window, inputs) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (as_of.isoformat(), now_text(), choice.source, choice.reason,
+             choice.model.version if choice.model else None,
+             choice.model.training_window if choice.model else None,
+             choice.model.inputs_description if choice.model else None)).lastrowid
         connection.executemany(
-            "INSERT INTO forecast (run_id, item_id, forecast_date, baseline_qty) VALUES (?, ?, ?, ?)",
-            [(run_id, item_id, day.isoformat(), demand)
-             for item_id, forecast in all_forecasts.items() for day, demand in forecast])
+            "INSERT INTO forecast (run_id, item_id, forecast_date, baseline_qty, p10_qty, "
+            "p50_qty, p90_qty, model_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(run_id, *row) for row in forecast_rows])
         connection.executemany(
             "INSERT INTO flag (run_id, line_id, days_to_expiration, estimated_stock, "
-            "projected_unsold, threshold, rank, forecast_source, data_labels, "
-            "allocation_assumption) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "projected_unsold_low, projected_unsold, projected_unsold_high, threshold, rank, "
+            "forecast_source, data_labels, allocation_assumption) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(run_id, flag.line_id, flag.days_to_expiration, flag.estimated_stock,
-              flag.projected_unsold, flag.threshold, flag.rank, FORECAST_SOURCE,
-              "; ".join(flag.labels), ALLOCATION_ASSUMPTION) for flag in ranked])
-    return RunResult(run_id, as_of, ranked, all_skipped)
+              flag.projected_unsold_low, flag.projected_unsold, flag.projected_unsold_high,
+              flag.threshold, flag.rank, flag.forecast_source, "; ".join(flag.labels),
+              ALLOCATION_ASSUMPTION) for flag in ranked])
+    return RunResult(run_id, as_of, ranked, all_skipped, choice.source, choice.reason)
 
 
 def main():
@@ -181,12 +290,15 @@ def main():
     finally:
         connection.close()
     print(f"Run {result.run_id} as of {result.as_of}: {len(result.flags)} flagged lots "
-          f"(tier 2, projected; baseline forecast, no interval)")
+          f"(tier 2, projected)")
+    print(f"Forecast: {result.forecast_source} ({result.forecast_reason})")
     for flag in result.flags:
+        interval = ("" if flag.projected_unsold_low is None else
+                    f" [{flag.projected_unsold_low:.2f} to {flag.projected_unsold_high:.2f}]")
         labels = f"  [{'; '.join(flag.labels)}]" if flag.labels else ""
         print(f"{flag.rank:>3}  {flag.item_id}  {flag.line_id}  expires in "
               f"{flag.days_to_expiration}d  stock {flag.estimated_stock:g}  projected unsold "
-              f"{flag.projected_unsold:.2f} (threshold {flag.threshold:.2f}){labels}")
+              f"{flag.projected_unsold:.2f}{interval} (threshold {flag.threshold:.2f}){labels}")
     skipped = {}
     for _, _, reason in result.skipped:
         skipped[reason] = skipped.get(reason, 0) + 1

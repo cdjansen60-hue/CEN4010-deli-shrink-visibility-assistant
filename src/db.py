@@ -16,6 +16,8 @@ CONFLICT = "conflict"
 UNMATCHED_DISCARD = "unmatched_discard"
 SALES_EXCEED_STOCK = "sales_exceed_stock"
 INSUFFICIENT_HISTORY = "insufficient_history"
+# Exception type written when the model forecast fails and the run falls back to the baseline.
+MODEL_FAILURE = "model_failure"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS source_file (
@@ -81,21 +83,32 @@ CREATE TABLE IF NOT EXISTS context_signal (
     PRIMARY KEY (signal_date, type, value)
 );
 
--- One row per pipeline run. forecast_source says which forecast produced the flags.
+-- One row per pipeline run. forecast_source says which forecast produced the flags
+-- ('model' or 'baseline'); forecast_reason says why. For a model run, model_version,
+-- training_window and inputs record what the model was and what it learned from (NFR-6).
 CREATE TABLE IF NOT EXISTS run (
     id              INTEGER PRIMARY KEY,
     as_of           TEXT NOT NULL,
     started_at      TEXT NOT NULL,
-    forecast_source TEXT NOT NULL
+    forecast_source TEXT NOT NULL,
+    forecast_reason TEXT NOT NULL DEFAULT '',
+    model_version   TEXT,
+    training_window TEXT,
+    inputs          TEXT
 );
 
--- Expected daily demand per item for the days a run looked ahead. The 10th and 90th
--- percentile columns arrive with the ML forecast.
+-- Expected daily demand per item for the days a run looked ahead. The baseline is always
+-- stored; the percentile columns and model_version are filled when the model forecast
+-- was used for the item.
 CREATE TABLE IF NOT EXISTS forecast (
     run_id        INTEGER NOT NULL REFERENCES run (id),
     item_id       TEXT NOT NULL REFERENCES item (item_id),
     forecast_date TEXT NOT NULL,
     baseline_qty  REAL NOT NULL,
+    p10_qty       REAL,
+    p50_qty       REAL,
+    p90_qty       REAL,
+    model_version TEXT,
     PRIMARY KEY (run_id, item_id, forecast_date)
 );
 
@@ -117,7 +130,7 @@ CREATE TABLE IF NOT EXISTS backtest (
 );
 
 -- Everything here is a tier 2 projection, never an observed fact. The low and high
--- columns stay empty while the baseline forecast (a point forecast) is in use.
+-- columns are empty for a flag made from the baseline forecast (a point forecast).
 CREATE TABLE IF NOT EXISTS flag (
     id                    INTEGER PRIMARY KEY,
     run_id                INTEGER NOT NULL REFERENCES run (id),
