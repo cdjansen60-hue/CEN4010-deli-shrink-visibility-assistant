@@ -9,6 +9,11 @@ horizon_cap_days: 14
 flag_min_units: 1
 flag_fraction: 0.10
 gap_suppress_days: 2
+min_training_weeks: 8
+level_weeks: 8
+backtest_weeks: 8
+model_max_iterations: 100
+random_seed: 42
 """
 
 
@@ -21,7 +26,9 @@ def write(tmp_path, text):
 def test_shipped_file_holds_the_report_starting_values():
     config = load_config()
     assert config == PipelineConfig(baseline_weeks=4, min_history_weeks=4, horizon_cap_days=14,
-                                    flag_min_units=1, flag_fraction=0.10, gap_suppress_days=2)
+                                    flag_min_units=1, flag_fraction=0.10, gap_suppress_days=2,
+                                    min_training_weeks=8, level_weeks=8, backtest_weeks=8,
+                                    model_max_iterations=100, random_seed=42)
 
 
 def test_a_misspelled_setting_stops_the_load(tmp_path):
@@ -43,6 +50,10 @@ def test_a_missing_setting_stops_the_load(tmp_path):
     ("flag_fraction: 0.10", "flag_fraction: 1"),
     ("flag_fraction: 0.10", "flag_fraction: -0.1"),
     ("gap_suppress_days: 2", "gap_suppress_days: yes"),
+    ("model_max_iterations: 100", "model_max_iterations: 0"),
+    ("backtest_weeks: 8", "backtest_weeks: 0"),
+    ("random_seed: 42", "random_seed: -1"),
+    ("random_seed: 42", "random_seed: 4.2"),
 ])
 def test_impossible_values_stop_the_load(tmp_path, old, new):
     with pytest.raises(ValueError):

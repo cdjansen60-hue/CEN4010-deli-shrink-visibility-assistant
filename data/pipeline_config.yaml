@@ -21,3 +21,21 @@ flag_fraction: 0.10
 # This many consecutive missing sales days inside the baseline window suppress new flags
 # for the item. A single missing day is skipped by the baseline and labeled.
 gap_suppress_days: 2
+
+# Model forecast (src/forecast.py). The model needs this many weeks of history across the
+# data before it is trained; below that the run uses the baseline.
+min_training_weeks: 8
+
+# An item's demand level is the mean of its valid sales over this many weeks before the
+# training cutoff. The model predicts demand as a ratio to that level.
+level_weeks: 8
+
+# Backtest (src/backtest.py): how many weekly cutoffs to score. Each cutoff trains on the
+# data before it and forecasts the next horizon_cap_days days.
+backtest_weeks: 8
+
+# Upper limit on boosting rounds for each of the three quantile models (a speed limit).
+model_max_iterations: 100
+
+# Fixed seed so the same data and settings always give the same forecast.
+random_seed: 42

@@ -21,13 +21,22 @@ class PipelineConfig:
     flag_min_units: float
     flag_fraction: float
     gap_suppress_days: int
+    min_training_weeks: int
+    level_weeks: int
+    backtest_weeks: int
+    model_max_iterations: int
+    random_seed: int
 
     def __post_init__(self):
         for name in ("baseline_weeks", "min_history_weeks", "horizon_cap_days",
-                     "gap_suppress_days"):
+                     "gap_suppress_days", "min_training_weeks", "level_weeks",
+                     "backtest_weeks", "model_max_iterations"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a whole number of at least 1, got {value!r}")
+        if (isinstance(self.random_seed, bool) or not isinstance(self.random_seed, int)
+                or self.random_seed < 0):
+            raise ValueError(f"random_seed must be a whole number from 0, got {self.random_seed!r}")
         if isinstance(self.flag_min_units, bool) or not isinstance(self.flag_min_units, (int, float)) \
                 or self.flag_min_units <= 0:
             raise ValueError(f"flag_min_units must be above 0, got {self.flag_min_units!r}")

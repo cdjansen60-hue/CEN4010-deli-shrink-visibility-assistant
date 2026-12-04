@@ -9,7 +9,9 @@ from src.risk import Flag, flag_item, main, project_lots, rank_flags, run_risk
 from src.stock import ItemStock, LotStock
 
 CONFIG = PipelineConfig(baseline_weeks=4, min_history_weeks=4, horizon_cap_days=14,
-                        flag_min_units=1, flag_fraction=0.10, gap_suppress_days=2)
+                        flag_min_units=1, flag_fraction=0.10, gap_suppress_days=2,
+                        min_training_weeks=8, level_weeks=8, backtest_weeks=8,
+                        model_max_iterations=100, random_seed=42)
 AS_OF = dt.date(2026, 6, 1)          # a Monday
 
 
