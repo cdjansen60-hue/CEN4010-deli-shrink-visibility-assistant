@@ -15,6 +15,7 @@ CONFLICT = "conflict"
 # Exception types written by the stock estimate (step 3).
 UNMATCHED_DISCARD = "unmatched_discard"
 SALES_EXCEED_STOCK = "sales_exceed_stock"
+INSUFFICIENT_HISTORY = "insufficient_history"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS source_file (
