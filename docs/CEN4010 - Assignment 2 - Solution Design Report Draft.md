@@ -80,7 +80,7 @@ The deli manager owns shrink for the department day to day. Product is received 
 | Lot receiving | SKU, delivery line, quantity, receipt date, expiration date | Invoices recorded in the store's SIIMS program; export format unknown | Per-line expiration confirmed in general terms. Field-level export format unconfirmed. |
 | Sales | SKU, date, quantity sold | POS export by SKU and day | Assumed available at SKU-day level. Not yet checked field by field. |
 | Discard log | SKU, quantity, date and time | Scan-gun entries in a spreadsheet or database | Daily capture confirmed. The scan does not record an expiration date, as far as my family member can tell. |
-| Context signals | Holidays, weather forecast, local events | Public calendars and weather forecasts, plus manager-entered notes | Public sources; manager notes are new manual input. |
+| Context signals | Holidays, severe weather, local events | A public holiday calendar, plus manager-entered notes (severe weather is entered as an event note) | Public source; manager notes are new manual input. |
 | Prototype data | All of the above | Synthetic, generated to match the patterns above | Real store data is not authorized for student use. |
 
 I could find no public documentation of SIIMS, so its export fields cannot be verified from outside sources. The design therefore uses a generic file contract (I1) with one thin adapter per source, so a different export layout changes only the adapter. Before the Final Project, I will ask the deli employee for a sample export to confirm field names.
@@ -133,6 +133,8 @@ The design follows the Data Intelligence pattern in the course guide: ingestion,
 
 - **Synthetic data limits what testing proves.** A model tested on data I generate shows the pipeline works, not that it will forecast a real deli. Real-data validation falls outside this course.
 - **One-time events need a human input.** The model cannot predict an event it has no history of, so it depends on the manager entering and confirming events.
+- **No weather forecast feed.** Weather enters only as a manager-confirmed severe weather event. A forecast feed is left out of the prototype because weather forecasts cover only the next few days while flags look up to 14 days ahead, and there is no weather series to test against. A storm is not seen until the manager enters it.
+- **The model learns an effect only from enough examples.** It learns a holiday or event effect only if at least about 20 item-days in the history saw it, so a holiday it has never seen, or one seen on very few items, is forecast like an ordinary day. With the prototype's 40 items one earlier occurrence is enough; a store with only a few items would need several.
 - **Per-lot stock is an estimate.** Sales are recorded per item, not per lot, so allocation assumes FIFO, which depends on the worker.
 - **Rotation lapses (T4) are not directly detectable** from receiving, sales, and discard data as described.
 - **Discard records confirm outcomes at item level only.** The scan carries no expiration date, so a discard cannot be tied to a specific lot, and each discard is allocated to the oldest lot with stock.
@@ -153,7 +155,7 @@ Definitions used by these requirements are in 4.2.
 |---|---|---|---|
 | FR-1 | The system shall record each delivery line as a separate lot with its item, quantity, receipt date, and expiration date. | When a test delivery has two lines for one item with different expiration dates, does the system store two lots? | Two lots exist, each with its own quantity, receipt date, and expiration date. |
 | FR-2 | The system shall ingest daily sales per item and detect missing days. | When a day's sales are missing for an item, does the system record a gap rather than zero sales? | A data gap is recorded for that item and day, and no zero is stored. |
-| FR-3 | The system shall ingest holidays, weather forecasts, and manager event notes, and shall turn each manager note into a structured event candidate that the forecast uses only after the manager confirms it. If the interpreter returns invalid output, the system shall retry once, then raise an exception and ask the manager to rewrite the note. | When a manager note is submitted, does the system produce a candidate and withhold it from the forecast until confirmed, and does an invalid interpreter output produce an exception instead of a candidate? | A candidate with event type and date appears, and the forecast is unchanged until the manager confirms it. An invalid output becomes an exception and creates no candidate. |
+| FR-3 | The system shall ingest holidays and manager event notes (severe weather is entered as an event note), and shall turn each manager note into a structured event candidate that the forecast uses only after the manager confirms it. If the interpreter returns invalid output, the system shall retry once, then raise an exception and ask the manager to rewrite the note. | When a manager note is submitted, does the system produce a candidate and withhold it from the forecast until confirmed, and does an invalid interpreter output produce an exception instead of a candidate? | A candidate with event type and date appears, and the forecast is unchanged until the manager confirms it. An invalid output becomes an exception and creates no candidate. |
 | FR-4 | The system shall forecast daily demand per item over the forecast horizon, with an 80% prediction interval, from sales history and confirmed context signals. If the forecast model is unavailable, the system shall use the trailing-average baseline and label every dependent flag. | For an item whose synthetic history contains a holiday uplift, does the forecast for the holiday date reflect it and show an interval, and with the model disabled are flags still produced and labeled? | The holiday forecast exceeds the same-weekday baseline by the injected uplift within an agreed tolerance, and an interval is shown. With the model disabled, flags come from the baseline and are labeled as baseline forecasts. |
 | FR-5 | The system shall estimate stock per lot, project the unsold quantity at each lot's expiration date, and flag each lot at or above the flag threshold. | For an item with two lots and known demand, do the projected unsold quantities and flags match a hand calculation? | Projected quantities and flags match the hand calculation for every lot. |
 | FR-6 | The system shall rank flags by days until expiration, soonest first, breaking ties by projected unsold quantity. | For a set of flags with known expiration dates and quantities, does the order match a hand-sorted order? | The system order matches the hand-sorted order. |
@@ -261,7 +263,7 @@ The architecture follows the Data Intelligence pattern in the course guide: inge
 
 | ID | Responsibility | Inputs | Outputs | Dependencies and interfaces |
 |---|---|---|---|---|
-| C1 Ingestion and Validation | Load daily files, validate, drop employee identifiers, route problems to exceptions | Receiving, sales, discard files; weather and holiday feeds | Validated records, exceptions | External sources (I1), writes to C2 |
+| C1 Ingestion and Validation | Load daily files, validate, drop employee identifiers, route problems to exceptions | Receiving, sales, discard files; holiday feed | Validated records, exceptions | External sources (I1), writes to C2 |
 | C2 Data Store | Hold all records and the history linking them | Records from C1, C3, C4, C5, C6, C7 | Records to every component | None; all components use it |
 | C3 Event Interpreter (GenAI) | Convert a manager's note into a structured event candidate | Note text | Candidate with status "proposed" | LLM provider (I2), C2 |
 | C4 Forecast Service (ML) | Forecast daily demand with an interval; run the baseline alongside | Sales history, context signals, confirmed events | Forecasts with model version | C2 (I3) |
@@ -281,7 +283,7 @@ Allowed interactions: components exchange records through C2. The arrows into C7
 | lot | lot ID, item, delivery line, received quantity, unit, receipt date, expiration date |
 | sales_daily | item, date, quantity sold |
 | discard | item, quantity, unit, discarded at; employee identifier is not kept |
-| context_signal | date, type (holiday or weather), value, source |
+| context_signal | date, type (holiday), value, source |
 | event_candidate | note text, proposed type, start and end date, direction, magnitude, rationale, status (proposed, confirmed, edited, rejected), decided by and at, interpreter version |
 | forecast | run, item, date, 10th, 50th, and 90th percentile demand, baseline demand, model version |
 | flag | run, lot, days to expiration, estimated stock, projected unsold (low, point, high), threshold, rank, status (open, reviewed, dismissed, expired), tier 2, references to forecast, events, and allocation assumption |
@@ -301,7 +303,7 @@ Allowed interactions: components exchange records through C2. The arrows into C7
 
 **Processing rules.** The calculation and data-handling rules in Section 4.2 apply. In addition:
 - **Event features.** A confirmed event adds its type, direction, and magnitude to the forecast features for its dates. The model learns the size of each effect from comparable past events in the history.
-- **Flag decision.** A lot is flagged on the 50th-percentile projection. The low and high values come from the 90th and 10th percentile demand and are shown as a range.
+- **Flag decision.** A lot is flagged on the 50th-percentile projection. The low and high values come from the 90th and 10th percentile demand and are shown as a range. Each day's percentile is used on its own, so the range is approximate and is not an exact 80% interval for the lot's total unsold quantity.
 
 **Control logic, daily run.** (1) Ingest and validate. (2) Interpret any pending notes. (3) Forecast, using the baseline if the model service fails. (4) Run the risk engine. (5) Publish to the dashboard. Weekly, after the daily run: (6) calibrate against discards, backtest the model against the baseline, and detect recurring patterns. Each stage records its status. A failed stage stops the stages that depend on it, and the dashboard then shows the last good results with their age.
 
@@ -441,3 +443,6 @@ I used Claude as an assistant for problem selection, drafting, and consistency c
 | Flag suppression for missing sales counts runs within the last 4 weeks | The rule did not say which missing days count, and only the days the forecast uses can affect it. | 4.2 (Missing sales), C5. |
 | Lots without an expiration date count in the stock estimate, last in allocation order | Leaving them out would make real sales and discards look unmatched. | 4.2 (Missing expiration date), C5. |
 | Lots expiring beyond the 14-day horizon are not evaluated | The forecast cannot project a lot to its expiration date past the cap, and the rule did not say what to do with such a lot. | 4.2 (Forecast horizon), C5. |
+| Weather enters only as a manager-confirmed severe weather event; no weather feed | A weather forecast covers only the next few days while flags look up to 14 days ahead, and the prototype has no weather series to test against. Severe weather is large, rare and forecastable, so it fits the event path. | FR-3, 2.6, 2.10, C1 (7.2), context_signal (7.3). Ordinary weather does not reach the forecast. |
+| The flag's low and high are described as an approximate range | Per-day 10th and 90th percentiles do not add up to an exact 80% interval for a lot's total. The daily interval held 75.5% to 81.8% of actual values in the backtest. | 7.3 (Flag decision), FR-4, FR-7. |
+| Limitation added: the model learns an effect only from enough examples | The model pools items to learn effects and needs about 20 item-days per effect. | 2.10, FR-4, C4. |

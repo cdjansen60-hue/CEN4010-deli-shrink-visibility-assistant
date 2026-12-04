@@ -2,7 +2,7 @@
 
 This file is the hand-off for edits to the real Assignment 2 Solution Design Report (the one with Figures 1 and 2, kept outside the repo). The `docs/` markdown version is only a reading copy.
 
-**For the Claude App.** Apply only entries whose status is **Approved**. For each one, make the edit in the real report at the stated location, add the stated Appendix B row (columns: change, reason, where it applies), then tell Caleb so he can mark the entry **Applied**. Do not change any wording. If the location text does not match the real report, stop and ask. Section 4.2 and Appendix B are quoted from the reading copy as of 2026-12-04, which already contains R1 to R4. The figures may also need a label change, which the AI that drafted these cannot see, so check Figures 1 and 2 for each entry and report anything that mentions the changed rule.
+**For the Claude App.** Apply only entries whose status is **Approved**. For each one, make the edit in the real report at the stated location, add the stated Appendix B row (columns: change, reason, effect on the design), then tell Caleb so he can mark the entry **Applied**. Do not change any wording. If the location text does not match the real report, stop and ask. Section 4.2 and Appendix B are quoted from the reading copy as of 2026-12-04, which already contains R1 to R7. The figures may also need a label change, which the AI that drafted these cannot see, so check Figures 1 and 2 for each entry and report anything that mentions the changed rule.
 
 **For Claude Code.** Add an entry here for every change the real report needs. Set it to **Proposed** with the exact wording, and change it to **Approved** only after Caleb says yes to that entry. Editing the reading copy needs its own yes each time, and the copy should be updated to match once an entry is approved.
 
@@ -63,3 +63,62 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
   | Change | Reason | Effect on the design |
   |---|---|---|
   | Lots expiring beyond the 14-day horizon are not evaluated | The forecast cannot project a lot to its expiration date past the cap, and the rule did not say what to do with such a lot. | 4.2 (Forecast horizon), C5. |
+
+## R5. Weather enters only as a manager-confirmed severe weather event
+
+- **Status:** Approved 2026-12-04 (reading copy updated; real report not yet changed)
+- **Why:** The prototype has no weather feed. A forecast covers only the next few days while flags look up to 14 days ahead, and there is no synthetic weather series to test against. Severe weather is large, rare and forecastable a few days ahead, so it fits the event path (manager note, confirmation, event). The report currently lists a weather forecast as an input in five places; this entry brings them in line and adds a limitation.
+- **Where and what (six edits):**
+
+  1. **Section 2.6, "Context signals" row of the data table.**
+     - Current: `| Context signals | Holidays, weather forecast, local events | Public calendars and weather forecasts, plus manager-entered notes | Public sources; manager notes are new manual input. |`
+     - New: `| Context signals | Holidays, severe weather, local events | A public holiday calendar, plus manager-entered notes (severe weather is entered as an event note) | Public source; manager notes are new manual input. |`
+
+  2. **Section 4, FR-3, first sentence of the requirement.**
+     - Current: "The system shall ingest holidays, weather forecasts, and manager event notes, and shall turn each manager note into a structured event candidate…"
+     - New: "The system shall ingest holidays and manager event notes (severe weather is entered as an event note), and shall turn each manager note into a structured event candidate…" (the rest of FR-3 is unchanged)
+
+  3. **Section 7.2, C1 row, "inputs" cell.**
+     - Current: "Receiving, sales, discard files; weather and holiday feeds"
+     - New: "Receiving, sales, discard files; holiday feed"
+
+  4. **Section 7.3, data entity table, `context_signal` row.**
+     - Current: `| context_signal | date, type (holiday or weather), value, source |`
+     - New: `| context_signal | date, type (holiday), value, source |`
+
+  5. **Section 2.10, new bullet directly after "One-time events need a human input."**
+     - New: "- **No weather forecast feed.** Weather enters only as a manager-confirmed severe weather event. A forecast feed is left out of the prototype because weather forecasts cover only the next few days while flags look up to 14 days ahead, and there is no weather series to test against. A storm is not seen until the manager enters it."
+
+  6. **Appendix B, new row.**
+
+     | Change | Reason | Effect on the design |
+     |---|---|---|
+     | Weather enters only as a manager-confirmed severe weather event; no weather feed | A weather forecast covers only the next few days while flags look up to 14 days ahead, and the prototype has no weather series to test against. Severe weather is large, rare and forecastable, so it fits the event path. | FR-3, 2.6, 2.10, C1 (7.2), context_signal (7.3). Ordinary weather does not reach the forecast. |
+
+- **Left unchanged on purpose:** goal G6 (2.5), the "What a model is for" paragraph (2.7) and the Executive Summary sentence all name weather among the conditions the forecast reflects. That stays true through severe weather events, so I did not change them. Say so if you would rather they say "severe weather".
+- **Figures:** the AI that drafted this cannot see Figures 1 and 2. Check whether either labels a weather feed or weather input, and report it if so.
+
+## R6. The flag's range is approximate
+
+- **Status:** Approved 2026-12-04 (reading copy updated; real report not yet changed)
+- **Why:** The flag's low and high come from running the projection on the 90th and 10th percentile demand of each day. A day's 10th-to-90th interval is an 80% interval for that day, but adding up per-day percentiles does not give an 80% interval for the lot's total unsold quantity. On generated data the daily interval held 75.5% to 81.8% of actual values over seven runs (the prototype's backtest), so the daily claim is about right and the range on a flag is approximate.
+- **Where:** Section 7.3, "Processing rules", the "Flag decision" bullet.
+- **Current text:** "**Flag decision.** A lot is flagged on the 50th-percentile projection. The low and high values come from the 90th and 10th percentile demand and are shown as a range."
+- **New text:** "**Flag decision.** A lot is flagged on the 50th-percentile projection. The low and high values come from the 90th and 10th percentile demand and are shown as a range. Each day's percentile is used on its own, so the range is approximate and is not an exact 80% interval for the lot's total unsold quantity."
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | The flag's low and high are described as an approximate range | Per-day 10th and 90th percentiles do not add up to an exact 80% interval for a lot's total. The daily interval held 75.5% to 81.8% of actual values in the backtest. | 7.3 (Flag decision), FR-4, FR-7. |
+
+## R7. The model learns an effect only when enough item-days saw it
+
+- **Status:** Approved 2026-12-04 (reading copy updated; real report not yet changed)
+- **Why:** The model pools items to learn holiday and event effects, and it needs at least about 20 item-days in the history for an effect to be learned (the model's minimum leaf size). A first occurrence, or a store with few items, is forecast as an ordinary day. This is a real limit on what the forecast can do, and a reader of the report should see it.
+- **Where:** Section 2.10, new bullet directly after the "No weather forecast feed" bullet.
+- **New bullet:** "- **The model learns an effect only from enough examples.** It learns a holiday or event effect only if at least about 20 item-days in the history saw it, so a holiday it has never seen, or one seen on very few items, is forecast like an ordinary day. With the prototype's 40 items one earlier occurrence is enough; a store with only a few items would need several."
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | Limitation added: the model learns an effect only from enough examples | The model pools items to learn effects and needs about 20 item-days per effect. | 2.10, FR-4, C4. |
