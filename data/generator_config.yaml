@@ -11,17 +11,21 @@ noise_range: [0.10, 0.15]
 
 # Shelf life in days. short_shelf_share is the share of items drawn from shelf_short;
 # the rest are drawn from shelf_long. Lowered from 0.4 to 0.2 on 2026-11-27 because
-# short-life items caused most stockouts (about 7% of item-days at 0.4).
+# short-life items caused most stockouts (about 7% of item-days at 0.4), then to 0.15 on
+# 2026-12-04 when lots stopped selling on their expiration date (see delivery_size).
 shelf_short: [3, 5]
 shelf_long: [6, 10]
-short_shelf_share: 0.2
+short_shelf_share: 0.15
 
 # Days between deliveries (inclusive range).
 delivery_gap: [4, 6]
 
 # Delivery quantity = base demand x min(gap, shelf life) x a draw from this range.
 # Raising it cuts stockouts but raises waste quickly (waste target is 5 to 8%).
-delivery_size: [0.95, 1.35]
+# Upper bound lowered from 1.35 to 1.30 on 2026-12-04: with no sales on the expiration
+# date, 1.35 gave about 8.3% waste. Over seeds 1 to 8, share 0.15 and 0.95 to 1.30 give
+# about 4.6% stockouts and 6.5% waste (worst seed 7.0% and 6.9%).
+delivery_size: [0.95, 1.30]
 
 # Smallest sellable amount per selling unit.
 step:

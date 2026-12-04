@@ -257,6 +257,14 @@ def simulate_item(item, end, holiday_by_day, event_by_day, rng):
                            recv=qty, rem=qty, sold=0, discarded=0, special=False)
                 lots.append(lot)
                 result["lots"].append(lot)
+        # A lot is pulled on its expiration date before the store opens, so it is never
+        # sold on that date. The leftover is discarded and scanned that day.
+        for lot in lots:
+            if lot["exp"] == day and lot["rem"] > 0:
+                expired = lot["rem"]
+                lot["rem"], lot["discarded"] = 0, lot["discarded"] + expired
+                result["discards"].append((item, day, expired, "expired", [(lot, expired)]))
+        lots = [lot for lot in lots if lot["exp"] > day and lot["rem"] > 0]
         if sum(lot["rem"] for lot in lots) == 0:
             result["zero_days"].append(day)
         weekday_factor = 1 + item.weekday_skew * (WEEKDAY[day.weekday()] - 1)
@@ -275,12 +283,7 @@ def simulate_item(item, end, holiday_by_day, event_by_day, rng):
                           int(rng.integers(1, int(round(1 / item.step)) + 1)))
             result["discards"].append((item, day, damaged, "damage",
                                        take(lots, damaged, "discarded")))
-        for lot in lots:
-            if lot["exp"] == day and lot["rem"] > 0:
-                expired = lot["rem"]
-                lot["rem"], lot["discarded"] = 0, lot["discarded"] + expired
-                result["discards"].append((item, day, expired, "expired", [(lot, expired)]))
-        lots = [lot for lot in lots if lot["exp"] > day and lot["rem"] > 0]
+        lots = [lot for lot in lots if lot["rem"] > 0]
         day += one_day
     return result
 
