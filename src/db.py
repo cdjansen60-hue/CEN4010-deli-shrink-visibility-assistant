@@ -1,0 +1,103 @@
+"""Data store (C2): the SQLite schema and the exception queue.
+
+Every loaded row carries the source_file it came from. Employee identifiers are not
+part of any table. Dates are stored as ISO text (YYYY-MM-DD).
+"""
+import datetime as dt
+import sqlite3
+
+# Exception types written by ingestion. Later stages write to the same queue.
+FILE_ERROR = "file_error"
+INVALID_ROW = "invalid_row"
+MISSING_EXPIRATION = "missing_expiration"
+MISSING_SALES_DAY = "missing_sales_day"
+CONFLICT = "conflict"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS source_file (
+    id             INTEGER PRIMARY KEY,
+    path           TEXT NOT NULL,
+    sha256         TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('loaded', 'rejected')),
+    loaded_at      TEXT NOT NULL,
+    rows_read      INTEGER NOT NULL DEFAULT 0,
+    rows_loaded    INTEGER NOT NULL DEFAULT 0,
+    rows_rejected  INTEGER NOT NULL DEFAULT 0,
+    rows_duplicate INTEGER NOT NULL DEFAULT 0,
+    rows_conflict  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS item (
+    item_id        TEXT PRIMARY KEY,
+    description    TEXT NOT NULL,
+    selling_unit   TEXT NOT NULL,
+    source_file_id INTEGER NOT NULL REFERENCES source_file (id)
+);
+
+-- One delivery line is one lot, so the delivery line ID is the lot ID.
+CREATE TABLE IF NOT EXISTS lot (
+    line_id         TEXT PRIMARY KEY,
+    item_id         TEXT NOT NULL REFERENCES item (item_id),
+    received_qty    REAL NOT NULL,
+    receipt_date    TEXT NOT NULL,
+    expiration_date TEXT,
+    source_file_id  INTEGER NOT NULL REFERENCES source_file (id)
+);
+
+CREATE TABLE IF NOT EXISTS sales_daily (
+    item_id        TEXT NOT NULL REFERENCES item (item_id),
+    sale_date      TEXT NOT NULL,
+    qty_sold       REAL NOT NULL,
+    source_file_id INTEGER NOT NULL REFERENCES source_file (id),
+    PRIMARY KEY (item_id, sale_date)
+);
+
+-- No employee column: employee identifiers are dropped at ingestion.
+CREATE TABLE IF NOT EXISTS discard (
+    scan_id        TEXT PRIMARY KEY,
+    item_id        TEXT NOT NULL REFERENCES item (item_id),
+    discard_date   TEXT NOT NULL,
+    qty            REAL NOT NULL,
+    source_file_id INTEGER NOT NULL REFERENCES source_file (id)
+);
+
+-- Derived, rebuilt after every sales load. A gap is a day with no sales row, never a zero.
+CREATE TABLE IF NOT EXISTS data_gap (
+    item_id   TEXT NOT NULL REFERENCES item (item_id),
+    sale_date TEXT NOT NULL,
+    PRIMARY KEY (item_id, sale_date)
+);
+
+-- record_ref points at a source line or key and never holds the raw row, because a raw
+-- discard row would carry an employee identifier.
+CREATE TABLE IF NOT EXISTS exception (
+    id             INTEGER PRIMARY KEY,
+    type           TEXT NOT NULL,
+    source_file_id INTEGER REFERENCES source_file (id),
+    record_ref     TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    created_at     TEXT NOT NULL
+);
+"""
+
+
+def now_text():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def connect(db_path):
+    connection = sqlite3.connect(db_path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def initialize(connection):
+    connection.executescript(SCHEMA)
+
+
+def record_exception(connection, exception_type, record_ref, reason, source_file_id=None):
+    connection.execute(
+        "INSERT INTO exception (type, source_file_id, record_ref, reason, created_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (exception_type, source_file_id, record_ref, reason, now_text()))
