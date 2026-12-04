@@ -48,14 +48,22 @@ If code and the design report disagree, do not silently pick one. Flag it, and r
 
 Each step is done when its evidence items (E1..E14) pass. Write the test for an evidence item before or alongside the code that satisfies it.
 
-## Current status (as of 2026-11-27)
+## Current status (as of 2026-12-04)
 
-Build step 1 is nearly done. `src/generate_data.py` is reviewed by Caleb (readable-names pass done), and 8 tests pass on the pinned `requirements.txt` versions (Python 3.13). Spec: `docs/synthetic-data-spec.md`. `tests/test_effects_recoverable.py` checks that the weekday, holiday, and event effects can be recovered from `sales.csv` (52 weeks, seed 7, tolerances 0.05 on weekday ratios and 5% on lifts). The shared measuring code is `scripts/check_effects.py`; it reads `truth/`, so it stays out of `src/`.
+**Step 1 (generator): done, committed.** Parameters are in `data/generator_config.yaml`. `tests/test_effects_recoverable.py` checks that the weekday, holiday, and event effects can be recovered from `sales.csv` (52 weeks, seed 7, tolerances 0.05 on weekday ratios and 5% on lifts); the measuring code is `scripts/check_effects.py`, which reads `truth/` and so stays out of `src/`. Versions in `requirements.txt` are pinned (Python 3.13). Decided 2026-11-27: `SHORT_SHELF_SHARE` 0.2, `DELIVERY_SIZE` 0.95 to 1.35, delivery gap 4 to 6 days, waste target 5 to 8% (about 6.5% now), stockouts about 4.7% averaged over seeds (3.8% to 7.9% depending on the seed). Larger deliveries were rejected because waste passed 8%.
 
-Open items for step 1:
-- Caleb still has to review the drafted rows of the table in `docs/AI_ASSISTANCE.md` and fill in the two `_(add anything else from your review)_` markers (scaffolding and 2026-11-18 generator rows).
+**Step 2 (C1, C2): drafted and reviewed by Caleb on 2026-12-04, NOT yet committed.** Review outcome: zero-quantity rule, SHA-256 skip of identical files, and "original kept plus conflict exception" for restated sales rows were all accepted. Lots that expire before receipt are out of scope (no check). Review changes: conflicting rows now count in `source_file.rows_conflict` instead of `rows_duplicate` (delete any old `data/deli.db` and re-ingest, since the schema will not add the column), and employee identifiers are described as "never stored" (the report only requires that they are dropped). Accepted limitations: a missing first sales day and an item with no sales rows are undetectable; gap exceptions are not auto-resolved and a growing gap run raises a new exception beside the old one; a repeat load of a rejected file adds another `file_error`. Uncommitted files:
+- `src/db.py` (SQLite schema, exception queue), `src/ingest.py` (loaders, validation, gap detection), `tests/test_ingest.py` (E1 and E2 pass; 25 tests, 33 in the suite).
+- `docs/step2-ingestion-design-draft.md` (design and decisions D1 to D5, all accepted).
+- Edits to the markdown copy of the design report: the 4.2 "Missing sales" and "Unmatched discard" rows, and two Appendix B rows. Caleb approved this wording. The real report (with diagrams, kept outside the repo) still needs the same edits applied by hand by Caleb.
+- `docs/AI_ASSISTANCE.md` has two new 2026-11-27 rows (report edits; step 2 code), and the step 2 decision cell is now filled in. The scaffolding and 2026-11-18 rows each still have an `_(add anything else from your review)_` marker.
+- When Caleb is ready, suggest separate commits: report edits, design draft, step 2 code and tests, doc updates. Do not commit until he asks.
 
-Decided on 2026-11-27: the generator's numeric parameters live in `data/generator_config.yaml` (loaded at import by `generate_data.py`; item names, note wording, and S1 to S3 stay in code). Pipeline thresholds (flag threshold, horizon cap) are not in it yet; the working rule says one config file, so decide later whether they join it or get their own. `SHORT_SHELF_SHARE` is 0.2 (was 0.4) and `DELIVERY_SIZE` stays 0.95 to 1.35. Delivery gap stays 4 to 6 days. Target waste is 5 to 8% (about 6.5% now). Stockout rate is about 4.7% averaged over seeds, but it varies by seed (3.8% on the 52-week seed 7 run, 7.9% on the default seed 42 run). Larger deliveries were rejected because even a small increase pushed waste above 8%.
+Step 2 behavior to remember: bad rows go to the exception queue and the rest of the file loads; a missing file or column rejects the file; a lot with a blank expiration is stored with NULL and raises `missing_expiration`; missing sales days go in `data_gap` (never zeros) with one `missing_sales_day` exception per run of days; identical files are skipped on re-load and a same-key, different-value row raises `conflict`; employee IDs are never read or stored. Known limits: a missing first sales day for an item is undetectable; gap exceptions are not auto-resolved; the "no stock that day" discard check is deferred to step 3 (it needs stock estimation) and writes to the same queue; performance at 500 items (E11) is untested.
+
+**Next:** commit step 2 when Caleb asks, then step 3 (baseline forecast and lot risk engine, C5; E3 for S1 and S2). Step 3 must also add the "discard for a known item with no stock to allocate" exception. Pipeline thresholds (flag threshold, horizon cap) are not in `data/generator_config.yaml`; decide at step 3 whether they join it or get their own config file (the working rule says one).
+
+**Environment:** the scratch venvs used this session lived in a temporary folder and may be gone. To run anything: create a venv on Python 3.13, `pip install -r requirements.txt`, run `pytest` from the repo root (the `scripts` package must be importable).
 
 Generator facts a later step needs:
 - Default run: 40 items plus anchors S1 to S3 (43 items), 26 weeks from 2026-05-18, seed 42. As-of date is the day after history ends (2026-11-16). Output is deterministic for a given seed and settings; truth files change with the seed.
@@ -66,12 +74,13 @@ Generator facts a later step needs:
 - Default window has no Thanksgiving or Christmas. Use `--start 2026-08-31` to include them.
 - Only the pipeline's inputs are the feeds (items, receiving, sales, discards, notes). It must never read `truth/`.
 
-Next: finish step 1 (items above), then step 2 (data store, ingestion, exception queue: C1, C2). Ingestion must drop `employee_id`, send blank expirations, unmatched discards, and malformed rows to the exception queue, and never treat a missing sales day as zero.
-
 ## Working rules
 
 - Treat generated code as a candidate. Run it and review it. Do not claim a validation result that has not been run.
 - Keep AI assistance logged in `docs/AI_ASSISTANCE.md`, one table row per activity in the shape of Appendix A of the design report: AI contribution (including what was rejected or revised), Caleb's decision, and validation that was actually run.
+- Caleb reviews and architects; he does not write the code. Draft code for his review, do not prompt him to write it. Work one logical piece at a time.
+- Ask Caleb before editing the design report (`docs/CEN4010 - Assignment 2 - Solution Design Report Draft.md`), every time, showing the exact wording. It is a reading copy of the real report, so also tell him which edits he must apply there, and add an Appendix B (revision log) row.
+- When code and the report disagree, flag it and record the change (reason and effect), as in the source-documents section.
 - Make small commits with meaningful messages, one logical change each.
 - Never commit secrets. Keep `.env` gitignored and ship `.env.example` with blank values. Tests must not call the real API; use the mock.
 - Keep thresholds and windows configurable in one config file, since they are starting values to tune against the backtest.
@@ -86,6 +95,7 @@ README.md (purpose, architecture summary, prerequisites, setup, configuration, r
 - Setup: `pip install -r requirements.txt`
 - Generator parameters: edit `data/generator_config.yaml`, then regenerate.
 - Generate data: `python -m src.generate_data --items 40 --weeks 26 --seed 42 --out data/generated` (writes feeds plus a `truth/` folder the pipeline must never read; `data/generated/` is gitignored)
+- Ingest feeds into SQLite: `python -m src.ingest --feeds data/generated --db data/deli.db`
 - Run pipeline: TBD
 - Run dashboard: `streamlit run app.py` (TBD)
 - Tests: `pytest`
