@@ -72,6 +72,46 @@ CREATE TABLE IF NOT EXISTS data_gap (
     PRIMARY KEY (item_id, sale_date)
 );
 
+-- One row per pipeline run. forecast_source says which forecast produced the flags.
+CREATE TABLE IF NOT EXISTS run (
+    id              INTEGER PRIMARY KEY,
+    as_of           TEXT NOT NULL,
+    started_at      TEXT NOT NULL,
+    forecast_source TEXT NOT NULL
+);
+
+-- Expected daily demand per item for the days a run looked ahead. The 10th and 90th
+-- percentile columns arrive with the ML forecast.
+CREATE TABLE IF NOT EXISTS forecast (
+    run_id        INTEGER NOT NULL REFERENCES run (id),
+    item_id       TEXT NOT NULL REFERENCES item (item_id),
+    forecast_date TEXT NOT NULL,
+    baseline_qty  REAL NOT NULL,
+    PRIMARY KEY (run_id, item_id, forecast_date)
+);
+
+-- Everything here is a tier 2 projection, never an observed fact. The low and high
+-- columns stay empty while the baseline forecast (a point forecast) is in use.
+CREATE TABLE IF NOT EXISTS flag (
+    id                    INTEGER PRIMARY KEY,
+    run_id                INTEGER NOT NULL REFERENCES run (id),
+    line_id               TEXT NOT NULL REFERENCES lot (line_id),
+    days_to_expiration    INTEGER NOT NULL,
+    estimated_stock       REAL NOT NULL,
+    projected_unsold_low  REAL,
+    projected_unsold      REAL NOT NULL,
+    projected_unsold_high REAL,
+    threshold             REAL NOT NULL,
+    rank                  INTEGER NOT NULL,
+    status                TEXT NOT NULL DEFAULT 'open'
+                          CHECK (status IN ('open', 'reviewed', 'dismissed', 'expired')),
+    tier                  INTEGER NOT NULL DEFAULT 2 CHECK (tier = 2),
+    forecast_source       TEXT NOT NULL,
+    data_labels           TEXT NOT NULL DEFAULT '',
+    allocation_assumption TEXT NOT NULL,
+    UNIQUE (run_id, line_id)
+);
+
 -- record_ref points at a source line or key and never holds the raw row, because a raw
 -- discard row would carry an employee identifier.
 CREATE TABLE IF NOT EXISTS exception (
