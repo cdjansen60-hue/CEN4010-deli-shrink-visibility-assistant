@@ -99,6 +99,23 @@ CREATE TABLE IF NOT EXISTS forecast (
     PRIMARY KEY (run_id, item_id, forecast_date)
 );
 
+-- One row per backtest: model and baseline scored on the same item-days (NFR-8). The
+-- metric columns are empty when no cutoff could be scored; the baseline is then used.
+CREATE TABLE IF NOT EXISTS backtest (
+    id                  INTEGER PRIMARY KEY,
+    as_of               TEXT NOT NULL,
+    created_at          TEXT NOT NULL,
+    cutoffs_scored      INTEGER NOT NULL,
+    item_days           INTEGER NOT NULL,
+    model_mae           REAL,
+    baseline_mae        REAL,
+    model_scaled_mae    REAL,
+    baseline_scaled_mae REAL,
+    interval_coverage   REAL,
+    chosen_source       TEXT NOT NULL CHECK (chosen_source IN ('model', 'baseline')),
+    reason              TEXT NOT NULL
+);
+
 -- Everything here is a tier 2 projection, never an observed fact. The low and high
 -- columns stay empty while the baseline forecast (a point forecast) is in use.
 CREATE TABLE IF NOT EXISTS flag (
