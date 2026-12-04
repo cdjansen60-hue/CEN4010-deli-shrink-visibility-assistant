@@ -72,6 +72,15 @@ CREATE TABLE IF NOT EXISTS data_gap (
     PRIMARY KEY (item_id, sale_date)
 );
 
+-- Outside signals the forecast can use: type 'holiday' now, weather and events later.
+CREATE TABLE IF NOT EXISTS context_signal (
+    signal_date TEXT NOT NULL,
+    type        TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    PRIMARY KEY (signal_date, type, value)
+);
+
 -- One row per pipeline run. forecast_source says which forecast produced the flags.
 CREATE TABLE IF NOT EXISTS run (
     id              INTEGER PRIMARY KEY,
