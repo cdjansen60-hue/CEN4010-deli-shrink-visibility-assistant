@@ -1,6 +1,8 @@
 """What only the page can show (design draft D9): a denied user sees nothing, the mock label is
 there, the tier tags are on the page, a staff user has no controls, a refresh needs a second
 click. The rules themselves are tested at the layer (test_access, test_review, test_views)."""
+import html
+import re
 from pathlib import Path
 
 import pytest
@@ -42,10 +44,16 @@ def labels(page):
     return [b.label for b in page.button]
 
 
+def readable(value):
+    """What a person reads: style blocks dropped, tags stripped, entities decoded."""
+    value = re.sub(r"<style>.*?</style>", "", value, flags=re.S)
+    return html.unescape(re.sub(r"<[^>]+>", "", value.replace("<br>", " ")))
+
+
 def texts(page):
     out = []
     for group in (page.markdown, page.caption, page.warning, page.info, page.success, page.error):
-        out += [element.value for element in group]
+        out += [readable(element.value) for element in group]
     return "\n".join(out)
 
 
@@ -129,7 +137,7 @@ def test_the_flag_table_lists_the_flags_by_priority_and_marks_the_estimates(worl
 def test_the_run_header_names_the_run_and_says_the_dates_are_the_datas(world):
     page = start(world, "maria")
     text = texts(page)
-    assert "data as of **2026-07-27**" in text and "not today's" in text
+    assert "Data as of Mon 2026-07-27" in text and "Run 1, started" in text and "not today's" in text
     assert "Model forecast (projected, tier 2)" in text and "No earlier run to compare with." in text
 
 
@@ -424,6 +432,154 @@ def test_a_refused_note_for_a_picked_day_is_explained_and_saves_nothing(world):
     page.run()
     assert one(world, "SELECT COUNT(*) FROM note")[0] == 0
     assert any("note is required" in e.value for e in page.error)
+
+
+# ------------------------------------------------------------------ staying on the tab
+def tabs_position(page):
+    """Where the tabs sit among the page's top-level elements. Streamlit forgets which tab was open
+    when something appears above them and moves them down, so after an action the page jumped back
+    to the first tab. A message or warning must therefore never change this position."""
+    return next(index for index, child in page.main.children.items()
+                if getattr(child, "type", None) == "tab_container")
+
+
+def test_a_result_message_does_not_move_the_tabs_so_the_page_stays_on_its_tab(world):
+    page = start(world, "maria")
+    normal = tabs_position(page)
+    page = click(page, f"cal-{day(58).isoformat()}")
+    page.text_area[0].set_value("Home game.")
+    button(page, "Submit note").click()
+    page.run()
+    assert any(i.value.startswith("UI-1:") for i in page.info)             # the message is showing
+    assert tabs_position(page) == normal
+
+
+def test_the_refresh_warning_does_not_move_the_tabs(world):
+    page = start(world, "maria")
+    normal = tabs_position(page)
+    button(page, "Refresh forecasts").click()
+    page.run()
+    assert any("usually takes under 20 seconds" in w.value for w in page.warning)
+    assert tabs_position(page) == normal
+    button(page, "Cancel").click()
+    page.run()
+    assert tabs_position(page) == normal
+
+
+def test_a_review_message_and_a_refused_action_do_not_move_the_tabs_either(world):
+    page = start(world, "maria")
+    normal = tabs_position(page)
+    button(page, "Mark reviewed").click()
+    page.run()
+    assert any("Marked reviewed" in s.value for s in page.success) and tabs_position(page) == normal
+    button(page, "Dismiss").click()                                         # no reason: refused
+    page.run()
+    assert any("reason is required" in e.value for e in page.error) and tabs_position(page) == normal
+
+
+# ------------------------------------------------------------------ colors, and the large date
+GREEN, YELLOW, RED = "#2e9e4f", "#e6b800", "#c0392b"
+DOT = {"green": "\U0001F7E2", "yellow": "\U0001F7E1", "red": "\U0001F534", "white": "\u26AA"}
+
+
+def raw_markdown(page):
+    return [element.value for element in page.markdown]
+
+
+def event_boxes(page):
+    """(color, text) for each colored event box on the page."""
+    boxes = []
+    for value in raw_markdown(page):
+        match = re.search(r"border-left:6px solid (#[0-9a-f]{6})", value)
+        if match:
+            boxes.append((match.group(1), readable(value)))
+    return boxes
+
+
+def add_candidates(world):
+    """A confirmed event (day 58), one waiting (day 59), one rejected (day 60), an edited one (61)."""
+    confirm_event_in_store(world, 58, note_id="N1")
+    confirm_event_in_store(world, 59, note_id="N2", kind="festival")
+    confirm_event_in_store(world, 60, note_id="N3", kind="promotion")
+    confirm_event_in_store(world, 61, note_id="N4", kind="severe_weather", direction="lower")
+    world.execute("UPDATE event_candidate SET status = 'proposed', decided_by = NULL, decided_at = NULL "
+                  "WHERE note_id = 'N2'")
+    world.execute("UPDATE event_candidate SET status = 'rejected' WHERE note_id = 'N3'")
+    world.execute("UPDATE event_candidate SET status = 'edited' WHERE note_id = 'N4'")
+    world.commit()
+
+
+def test_the_data_date_is_shown_large_above_the_run_details(world):
+    page = start(world, "maria")
+    big = [v for v in raw_markdown(page) if "Data as of" in v]
+    assert len(big) == 1 and "font-size:2.2rem" in big[0] and "font-weight:700" in big[0]
+    assert readable(big[0]) == "Data as of Mon 2026-07-27"
+    details = [readable(v) for v in raw_markdown(page) if v.startswith("Run 1, started")]
+    assert details and ("Compared with" in details[0] or "No earlier run" in details[0])
+
+
+def test_confirm_and_reject_are_green_and_red_buttons(world):
+    add_candidates(world)
+    page = start(world, "maria")
+    css = next(v for v in raw_markdown(page) if v.lstrip().startswith("<style>"))
+    assert f'[class*="st-key-event-confirm-"] button {{ background: {GREEN}' in css
+    assert f'[class*="st-key-event-reject-"] button {{ background: {RED}' in css
+    waiting = one(world, "SELECT id FROM event_candidate WHERE note_id = 'N2'")[0]
+    assert page.button(key=f"event-confirm-{waiting}").label == "Confirm"
+    assert page.button(key=f"event-reject-{waiting}").label == "Reject"
+    assert page.button(key=f"event-confirm-changes-{waiting}").label == "Confirm with changes"
+
+
+def test_only_an_event_waiting_for_a_decision_has_confirm_and_reject(world):
+    add_candidates(world)
+    page = start(world, "maria")
+    keys = {b.key for b in page.button if b.key and b.key.startswith("event-")}
+    waiting = one(world, "SELECT id FROM event_candidate WHERE note_id = 'N2'")[0]
+    assert keys == {f"event-confirm-{waiting}", f"event-reject-{waiting}", f"event-confirm-changes-{waiting}"}
+
+
+def test_events_are_boxed_in_the_calendars_colors_by_status(world):
+    add_candidates(world)
+    page = start(world, "maria")
+    by_color = {}
+    for color, text in event_boxes(page):
+        by_color.setdefault(color, []).append(text)
+    assert [c for c in by_color] and set(by_color) == {GREEN, YELLOW, RED}
+    assert any("Home game" in x and "confirmed" in x for x in by_color[GREEN])
+    assert any("Severe weather" in x and "confirmed with changes" in x for x in by_color[GREEN])
+    assert any("Festival" in x and "waiting for a decision" in x for x in by_color[YELLOW])
+    assert any("Promotion" in x and "rejected" in x for x in by_color[RED])
+
+
+def test_a_clicked_days_events_use_the_same_colors(world):
+    add_candidates(world)
+    page = click(start(world, "maria"), f"cal-{day(59).isoformat()}")
+    day_boxes = [box for box in event_boxes(page) if "Festival" in box[1]]
+    assert YELLOW in {color for color, _ in day_boxes}
+    page = click(page, f"cal-{day(60).isoformat()}")                  # clicking another day replaces it
+    assert any(color == RED and "Promotion" in text for color, text in event_boxes(page))
+
+
+def test_each_notes_heading_carries_its_status_dot(world):
+    add_candidates(world)
+    world.execute("INSERT INTO note VALUES ('N5', ?, 'Back door sticky.', 1, 'no_event', 'not an event', 'x')",
+                  (str(day(56)),))
+    world.commit()
+    labels_by_note = {e.label.split(" ")[1]: e.label.split(" ")[0] for e in start(world, "maria").expander
+                      if e.label.split(" ")[1].startswith("N")}
+    assert labels_by_note == {"N1": DOT["green"], "N2": DOT["yellow"], "N3": DOT["red"],
+                              "N4": DOT["green"], "N5": DOT["white"]}
+
+
+def test_event_text_from_a_note_is_escaped_so_it_cannot_inject_markup(world):
+    add_candidates(world)
+    world.execute("UPDATE event_candidate SET rationale = ? WHERE note_id = 'N2'",
+                  ("<script>alert(1)</script> & <b>bold</b>",))
+    world.commit()
+    page = start(world, "maria")
+    boxes = [v for v in raw_markdown(page) if "border-left:6px solid" in v and "Festival" in v]
+    assert boxes and "<script>" not in boxes[0] and "&lt;script&gt;" in boxes[0]
+    assert "<b>bold</b>" not in boxes[0] and "&amp;" in boxes[0]
 
 
 # ------------------------------------------------------------------ exceptions and the log

@@ -9,6 +9,7 @@ Settings: DELI_DB (the database file, default data/deli.db). Accounts are made w
 stand-in, and the page says so wherever a note's interpretation is shown.
 """
 import datetime as dt
+import html
 import os
 
 import streamlit as st
@@ -111,8 +112,9 @@ def render_account_bar(connection, access_config, config, user, is_manager):
 def render_run_header(header):
     compared = (f"Compared with run {header.previous_run_id} (data as of {header.previous_as_of})."
                 if header.previous_run_id else "No earlier run to compare with.")
-    st.markdown(f"**Run {header.run_id}**, data as of **{header.as_of}** "
-                f"(started {header.started_at[:16].replace('T', ' ')} UTC). "
+    st.markdown(f"<div style='font-size:2.2rem;font-weight:700;line-height:1.15'>"
+                f"Data as of {header.as_of:%a} {header.as_of}</div>", unsafe_allow_html=True)
+    st.markdown(f"Run {header.run_id}, started {header.started_at[:16].replace('T', ' ')} UTC. "
                 f"Dates here are the data's dates, not today's.  \n{header.forecast_label}.  \n{compared}")
     if header.forecast_reason:
         st.caption(header.forecast_reason)
@@ -357,6 +359,23 @@ def render_review_controls(connection, access_config, user, row):
 
 # ------------------------------------------------------------------ notes and events
 CONFIRMED_MARK, WAITING_MARK, HOLIDAY_MARK = "\U0001F7E2", "\U0001F7E1", "\u2605"
+REJECTED_MARK, NOT_AN_EVENT_MARK = "\U0001F534", "\u26AA"
+# One convention everywhere an event appears: green is confirmed, yellow is waiting for a
+# decision, red is rejected. The calendar uses the same dots.
+GREEN, YELLOW, RED = "#2e9e4f", "#e6b800", "#c0392b"
+STATUS_COLOR = {"confirmed": GREEN, "edited": GREEN, "proposed": YELLOW, "rejected": RED}
+STATUS_MARK = {"confirmed": CONFIRMED_MARK, "edited": CONFIRMED_MARK, "proposed": WAITING_MARK,
+               "rejected": REJECTED_MARK}
+STATUS_WORDS = {"confirmed": "confirmed", "edited": "confirmed with changes",
+                "proposed": "waiting for a decision", "rejected": "rejected"}
+BUTTON_CSS = f"""
+<style>
+[class*="st-key-event-confirm-"] button {{ background: {GREEN}; border-color: {GREEN}; color: #fff; }}
+[class*="st-key-event-confirm-"] button:hover {{ background: #27863f; border-color: #27863f; color: #fff; }}
+[class*="st-key-event-reject-"] button {{ background: {RED}; border-color: {RED}; color: #fff; }}
+[class*="st-key-event-reject-"] button:hover {{ background: #a93226; border-color: #a93226; color: #fff; }}
+</style>
+"""
 CALENDAR_LEGEND = (f"{CONFIRMED_MARK} a confirmed event, {WAITING_MARK} an event waiting for a "
                    f"manager's decision, {HOLIDAY_MARK} a holiday, [n] the data's today. Click a day "
                    "to see what is on it. Click a later day to select a range of days.")
@@ -447,6 +466,24 @@ def render_calendar(connection, access_config, config, user, is_manager, interpr
         render_note_form(connection, access_config, config, user, is_manager, interpreter, start, end)
 
 
+def event_box(event):
+    """An event as a box edged and tinted by its status (green confirmed, yellow waiting, red
+    rejected). Everything that came from a person or the interpreter is escaped."""
+    color = STATUS_COLOR[event.status]
+    who = f" by {html.escape(event.decided_by)}" if event.decided_by else ""
+    lines = [f"<b>{html.escape(event.label)}</b>, {html.escape(event.dates)} &middot; "
+             f"<b style='color:{color}'>{STATUS_WORDS[event.status]}</b>{who}",
+             f"{html.escape(event.direction)}, {html.escape(event.magnitude)}. {html.escape(event.rationale)}"]
+    if event.original:
+        was = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in event.original.items()
+                        if k != "rationale")
+        lines.append(f"<span style='color:#666'>Proposed originally: {html.escape(was)}</span>")
+    lines.append(f"<span style='color:#666'>{html.escape(event.effect_text)}</span>")
+    st.markdown(
+        f"<div style='border-left:6px solid {color};background:{color}1f;padding:6px 12px;margin:4px 0;border-radius:4px'>"
+        + "<br>".join(lines) + "</div>", unsafe_allow_html=True)
+
+
 def render_day(connection, start, end):
     detail = views.day_detail(connection, start)
     span = f"{start:%a} {start}" + (f" to {end:%a} {end}" if end != start else "")
@@ -454,8 +491,7 @@ def render_day(connection, start, end):
     if detail.holidays:
         st.write("Holiday: " + ", ".join(detail.holidays))
     for event in detail.events:
-        st.write(f"{event.label}, {event.dates}: **{event.status}**, {event.direction}, "
-                 f"{event.magnitude}. {event.rationale} {event.effect_text}")
+        event_box(event)
     for note in detail.notes:
         st.caption(f"Note {note.note_id} written this day: {note.text}")
     if not (detail.holidays or detail.events or detail.notes):
@@ -510,7 +546,8 @@ def render_notes(connection, access_config, config, user, is_manager, interprete
 
 def render_note(connection, access_config, config, user, is_manager, note):
     candidate = note.candidate
-    title = f"{note.note_id} ({note.note_date}): {note.text[:70]}"
+    mark = STATUS_MARK[candidate.status] if candidate else NOT_AN_EVENT_MARK
+    title = f"{mark} {note.note_id} ({note.note_date}): {note.text[:70]}"
     with st.expander(title, expanded=bool(candidate and candidate.status == "proposed")):
         st.write(note.text)
         if note.interpreter:
@@ -520,27 +557,19 @@ def render_note(connection, access_config, config, user, is_manager, note):
                       "needs_rewrite": f"Could not be read ({note.rationale}). Please rewrite it.",
                       "pending": "Waiting for the interpreter."}.get(note.status, note.status))
             return
-        st.write(f"**{candidate.label}**, {candidate.dates}, {candidate.direction}, "
-                 f"{candidate.magnitude}. {candidate.rationale}")
-        st.write(f"Status: **{candidate.status}**"
-                 + (f" (by {candidate.decided_by})" if candidate.decided_by else ""))
-        if candidate.original:
-            st.caption("Proposed originally: "
-                       + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in candidate.original.items()
-                                   if k != "rationale"))
-        st.write(candidate.effect_text)
+        event_box(candidate)
         if candidate.status == "proposed" and is_manager:
             render_event_controls(connection, access_config, config, user, candidate)
 
 
 def render_event_controls(connection, access_config, config, user, candidate):
     key = candidate.candidate_id
-    confirm, reject = st.columns(2)
-    if confirm.button("Confirm", key=f"conf{key}"):
+    confirm, reject, _ = st.columns([1, 1, 6])
+    if confirm.button("Confirm", key=f"event-confirm-{key}"):
         attempt(lambda: review.decide_event(connection, access_config, user, key, "confirm"),
                 "Confirmed. It reaches the forecast at the next refresh.")
         st.rerun()
-    if reject.button("Reject", key=f"rej{key}"):
+    if reject.button("Reject", key=f"event-reject-{key}"):
         attempt(lambda: review.decide_event(connection, access_config, user, key, "reject"),
                 "Rejected.")
         st.rerun()
@@ -553,7 +582,7 @@ def render_event_controls(connection, access_config, config, user, candidate):
         end_text = candidate.dates.split(" to ")[-1]
         start = st.date_input("Starts", dt.date.fromisoformat(start_text))
         end = st.date_input("Ends", dt.date.fromisoformat(end_text))
-        if st.form_submit_button("Confirm with changes"):
+        if st.form_submit_button("Confirm with changes", key=f"event-confirm-changes-{key}"):
             changes = {"event_type": event_type, "direction": direction, "magnitude": magnitude,
                        "start_date": start, "end_date": end}
             changes = {name: value for name, value in changes.items() if name in EDITABLE_FIELDS}
@@ -617,8 +646,15 @@ def main():
         is_manager = user.role == "manager"
         interpreter = make_interpreter(config)
         st.title("Deli Shrink Visibility Assistant")
-        render_account_bar(connection, access_config, config, user, is_manager)
-        show_flash()
+        # Everything above the tabs that comes and goes (the refresh warning, a result message)
+        # lives inside a container made here, so the tabs never move down the page. Streamlit
+        # forgets which tab was open when an element appears above them.
+        bar_slot, flash_slot = st.container(), st.container()
+        with bar_slot:
+            st.markdown(BUTTON_CSS, unsafe_allow_html=True)
+            render_account_bar(connection, access_config, config, user, is_manager)
+        with flash_slot:
+            show_flash()
         compare_slot, info_slot = st.columns([3, 7])
         compare_name = compare_slot.selectbox("Compare with", list(COMPARISONS))
         compare = COMPARISONS[compare_name]
