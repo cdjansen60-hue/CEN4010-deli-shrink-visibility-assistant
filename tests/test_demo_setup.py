@@ -108,15 +108,9 @@ def test_the_held_back_files_hold_exactly_the_last_day_and_after(tmp_path):
 def test_a_malformed_date_stays_with_the_history_and_does_not_set_the_cutoff(tmp_path):
     feeds = tmp_path / "feeds"
     feeds.mkdir()
-    (feeds / "items.csv").write_text("item_id,description,selling_unit
-ITM1,Turkey,lb
-")
-    (feeds / "sales.csv").write_text("item_id,sale_date,qty_sold
-ITM1,2026-11-14,1
-ITM1,2026-11-15,2
-"
-                                     "ITM1,2026-99-99,3
-")
+    (feeds / "items.csv").write_text("item_id,description,selling_unit\nITM1,Turkey,lb\n")
+    (feeds / "sales.csv").write_text("item_id,sale_date,qty_sold\nITM1,2026-11-14,1\nITM1,2026-11-15,2\n"
+                                     "ITM1,2026-99-99,3\n")
     next_dir, cutoff = hold_back_last_day(feeds)
     assert cutoff == dt.date(2026, 11, 15)
     assert (feeds / "sales.csv").read_text().splitlines()[1:] == ["ITM1,2026-11-14,1", "ITM1,2026-99-99,3"]
