@@ -182,7 +182,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R11. A manager can refresh the forecasts from the dashboard
 
-- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** S3 says that once the manager confirms the event, "Friday demand rises, the projection falls to 0 lb, and the flag clears." Without a refresh the manager would wait for the next daily run to see that. The dashboard has a manager-only "Refresh forecasts" button behind a confirmation (a run takes about 6 seconds, up to about 16 when the weekly backtest has to be redone, and the page does not respond meanwhile). A run lock allows one refresh at a time. A refresh runs C4 and C5 exactly as the daily run does and does not order, rotate, discard or mark anything down.
 - **Where:** Section 7.3, interface table, the I5 row.
 - **Current text:** "Read flags, candidates, exceptions, and reports. Write notes, confirmations, edits, rejections, reviews, dismissals, and action records. No operation writes outside C2."
@@ -195,7 +195,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R12. The dashboard shows what changed since the last run and how much events move the forecast
 
-- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** Caleb asked that it be obvious what the numbers were last period, what they are now, and how any events affect the forecast (for example "severe weather -10%"). Each run now stores the model's estimate of each confirmed event's and holiday's effect (it asks the same trained model with and without the event and keeps the median change across items), and each model flag stores what its projection would be without confirmed events. The dashboard compares each flag and each item's expected demand with the previous run (or the run nearest a week earlier), lists the flags that cleared and why where stored data supports a reason, and shows the events and holidays inside each lot's selling days.
 - **Where and what (three edits and an Appendix B row):**
 
@@ -220,7 +220,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R13. A review decision belongs to the lot, and record corrections are not built
 
-- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** Each daily run writes new flag rows, so a status kept only on a flag row would reset every day. The prototype keeps the decision on the lot: a reviewed or dismissed lot stays that way in later runs. A dismissed lot whose projection later rises is not reopened by itself (that would bring back flags the manager already decided on, the alert-fatigue risk R2); the dashboard shows "Dismissed at 4.0 lb projected unsold; now 6.0 lb" so the manager can reopen it. Separately, flow 4 describes storing a correction to a lot or event record beside the original, and the prototype does not build that (agreed 2026-12-05, no evidence item needs it), so the report needs to say so. The review record also changed shape: the action taken is its own record, since actions can be recorded after the decision.
 - **Where and what (four edits and an Appendix B row):**
 
