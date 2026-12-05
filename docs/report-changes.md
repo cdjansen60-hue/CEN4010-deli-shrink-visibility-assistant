@@ -282,7 +282,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R16. How the calibration picks a projection, and what counts as a recurring pattern
 
-- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** Step 7 (decisions D1 and D3 in `docs/step7-calibration-design-draft.md`, accepted 2026-12-05). A lot's projection changes every day, and on its expiration day it is simply what is left, so the report must say which projection it compares with the discards; the prototype uses the one shown 3 days before the lot expired, which a manager could still have acted on. FR-10 surfaces "items discarded in three or more consecutive weeks"; read literally, that flagged 12 to 15 of the 42 demo items in any three-week stretch, because some discard happens in more than half of all item-weeks. The prototype counts a week only when the item discarded at least the larger of one selling unit and 10% of what it received that week, which flags a handful.
 - **Where and what (three edits and an Appendix B row):**
 
