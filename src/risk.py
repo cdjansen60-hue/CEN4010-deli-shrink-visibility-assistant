@@ -222,7 +222,7 @@ def model_forecasts(choice, stock, as_of, config):
     days = [as_of + dt.timedelta(days=offset) for offset in range(config.horizon_cap_days)]
     forecasts = {}
     for item_id in stock:
-        predictions = choice.model.predict(item_id, days, choice.inputs)
+        predictions = choice.model.predict(item_id, days, choice.inputs, known_through=as_of)
         if predictions is not None:
             forecasts[item_id] = ModelForecast(dict(zip(days, predictions)),
                                                choice.inputs.context_available)

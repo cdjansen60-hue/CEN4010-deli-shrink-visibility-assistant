@@ -2,10 +2,15 @@
 
 Each item has an ordinary expectation for every weekday: its level (the mean of its valid
 sales over the last level_weeks before the cutoff) times its weekday ratio (from days with
-no holiday). The model predicts the multiplier on that expectation from the weekday and a
-holiday category. A holiday lift is then about the same for every item, which is what lets
-one model pool all items to learn it. Three fits give the 10th, 50th and 90th percentiles of
-the multiplier, which are sorted so they never cross.
+no holiday and no event). The model predicts the multiplier on that expectation from the
+weekday, a holiday category and an event category. A holiday or event lift is then about the
+same for every item, which is what lets one model pool all items to learn it. Three fits give
+the 10th, 50th and 90th percentiles of the multiplier, which are sorted so they never cross.
+
+An event enters only if a manager confirmed it (src/notes.py), and only on dates on or after
+the day it was confirmed: training and the backtest use what was confirmed by the cutoff, a
+run what was confirmed by the as-of date. The category is `<type>:<direction>:<magnitude>` on
+the event's dates and `before:<that>` on the day before it starts.
 
 The model for an as-of date is trained on all data before the most recent Monday on or
 before that date. It is a pure function of that cutoff, the data and the settings, so a
@@ -18,16 +23,17 @@ from __future__ import annotations
 
 import datetime as dt
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 from src.context import ensure_holidays, holiday_contexts, holiday_coverage
+from src.notes import confirmed_events
 
 QUANTILES = (0.1, 0.5, 0.9)
 MODEL_NAME = "hgb-q10-50-90"
-FEATURE_NAMES = ("weekday", "holiday_context")
+FEATURE_NAMES = ("weekday", "holiday_context", "event_context")
 ONE_DAY = dt.timedelta(days=1)
 
 
@@ -40,15 +46,42 @@ def training_cutoff(as_of):
     return as_of - dt.timedelta(days=as_of.weekday())
 
 
+def event_categories(events, known_through):
+    """{date: event category} from the confirmed events decided on or before known_through. An
+    event's own dates come first; the day before an event's start gets `before:` unless some
+    event already covers it."""
+    known = sorted((event for event in events if event.decided_on <= known_through),
+                   key=lambda event: (event.start_date, event.candidate_id))
+    categories = {}
+    for event in known:
+        name = f"{event.event_type}:{event.direction}:{event.magnitude}"
+        day = event.start_date
+        while day <= event.end_date:
+            categories.setdefault(day, name)
+            day += ONE_DAY
+    for event in known:
+        name = f"{event.event_type}:{event.direction}:{event.magnitude}"
+        categories.setdefault(event.start_date - ONE_DAY, f"before:{name}")
+    return categories
+
+
 @dataclass
 class ForecastInputs:
     sales: dict                          # {item_id: {date: quantity}}
     no_stock_days: dict                  # {item_id: set of dates}
     contexts: dict                       # {date: holiday category}
     context_available: bool = True
+    events: list = field(default_factory=list)      # ConfirmedEvent objects (src/notes.py)
+    _event_maps: dict = field(default_factory=dict, repr=False, compare=False)
 
     def context_on(self, day):
         return self.contexts.get(day, "none")
+
+    def event_context_on(self, day, known_through):
+        """The event category of a day, using only events confirmed by known_through."""
+        if known_through not in self._event_maps:
+            self._event_maps[known_through] = event_categories(self.events, known_through)
+        return self._event_maps[known_through].get(day, "none")
 
     def valid_days(self, item_id, before):
         """[(date, quantity)] before the given date on which the item had stock."""
@@ -77,8 +110,8 @@ def item_params(inputs, item_id, cutoff, config):
     level = sum(recent) / len(recent)
     by_weekday = defaultdict(list)
     for day, qty in valid:
-        if inputs.context_on(day) == "none":              # holidays would blur the weekday
-            by_weekday[day.weekday()].append(qty)
+        if inputs.context_on(day) == "none" and inputs.event_context_on(day, cutoff) == "none":
+            by_weekday[day.weekday()].append(qty)         # holidays and events would blur it
     ratios = {weekday: (sum(by_weekday[weekday]) / len(by_weekday[weekday]) / level
                         if by_weekday[weekday] else 1.0)
               for weekday in range(7)}
@@ -91,8 +124,10 @@ class TrainedModel:
     first_day: dt.date
     models: dict                         # quantile -> fitted regressor
     categories: dict                     # holiday category -> integer code
+    event_codes: dict                    # event category -> integer code
     params: dict                         # item_id -> ItemParams
     n_rows: int
+    n_events: int = 0                    # confirmed events known at the cutoff
     context_available: bool = True
 
     @property
@@ -105,16 +140,20 @@ class TrainedModel:
 
     @property
     def inputs_description(self):
-        return (f"{self.n_rows} item-days, {len(self.params)} items, features: "
-                + ", ".join(FEATURE_NAMES))
+        return (f"{self.n_rows} item-days, {len(self.params)} items, {self.n_events} confirmed "
+                f"events, features: " + ", ".join(FEATURE_NAMES))
 
-    def predict(self, item_id, days, inputs):
-        """[(p10, p50, p90)] per day, or None if the item has no usable history."""
+    def predict(self, item_id, days, inputs, known_through=None):
+        """[(p10, p50, p90)] per day, or None if the item has no usable history. Events count
+        only if confirmed by known_through (the cutoff unless a run passes its as-of date)."""
         params = self.params.get(item_id)
         if params is None:
             return None
-        features = np.array([[day.weekday(), self.categories.get(inputs.context_on(day), -1)]
-                             for day in days], dtype=float)
+        known_through = known_through or self.cutoff
+        features = np.array(
+            [[day.weekday(), self.categories.get(inputs.context_on(day), -1),
+              self.event_codes.get(inputs.event_context_on(day, known_through), -1)]
+             for day in days], dtype=float)
         multipliers = np.sort(
             np.column_stack([self.models[q].predict(features) for q in QUANTILES]), axis=1)
         expected = [params.level * params.weekday_ratio[day.weekday()] for day in days]
@@ -124,7 +163,7 @@ class TrainedModel:
 
 def train_model(inputs, cutoff, config):
     """Train the three quantile models on everything before the cutoff."""
-    params, rows, targets, contexts = {}, [], [], []
+    params, rows, targets, contexts, event_contexts = {}, [], [], [], []
     first_day = None
     for item_id in sorted(inputs.sales):
         found = item_params(inputs, item_id, cutoff, config)
@@ -137,6 +176,7 @@ def train_model(inputs, cutoff, config):
                 continue                         # the item never sells on this weekday
             rows.append((day.weekday(),))
             contexts.append(inputs.context_on(day))
+            event_contexts.append(inputs.event_context_on(day, cutoff))
             targets.append(qty / usual)
             first_day = day if first_day is None else min(first_day, day)
     if not rows:
@@ -146,21 +186,25 @@ def train_model(inputs, cutoff, config):
                                f"cutoff, at least {config.min_training_weeks * 7} needed")
 
     categories = {name: code for code, name in enumerate(sorted(set(contexts)))}
-    features = np.array([(*row, categories[name]) for row, name in zip(rows, contexts)],
+    event_codes = {name: code for code, name in enumerate(sorted(set(event_contexts)))}
+    features = np.array([(*row, categories[holiday], event_codes[event])
+                         for row, holiday, event in zip(rows, contexts, event_contexts)],
                         dtype=float)
     models = {}
     for quantile in QUANTILES:
         models[quantile] = HistGradientBoostingRegressor(
             loss="quantile", quantile=quantile, max_iter=config.model_max_iterations,
-            categorical_features=[1], early_stopping=False,
+            categorical_features=[1, 2], early_stopping=False,
             random_state=config.random_seed).fit(features, np.array(targets))
-    return TrainedModel(cutoff, first_day, models, categories, params, len(rows),
-                        inputs.context_available)
+    n_events = sum(1 for event in inputs.events if event.decided_on <= cutoff)
+    return TrainedModel(cutoff, first_day, models, categories, event_codes, params, len(rows),
+                        n_events, inputs.context_available)
 
 
 def load_inputs(connection, stock, as_of, config):
     """Gather the forecast inputs from the data store: sales, the replay's no-stock days,
-    and holiday categories from the first sales day to the end of the horizon."""
+    holiday categories from the first sales day to the end of the horizon, and the events a
+    manager confirmed by the as-of date (nothing else about notes ever reaches the forecast)."""
     sales = defaultdict(dict)
     for item_id, sale_date, qty in connection.execute(
             "SELECT item_id, sale_date, qty_sold FROM sales_daily"):
@@ -174,4 +218,5 @@ def load_inputs(connection, stock, as_of, config):
         dict(sales),
         {item_id: item_stock.no_stock_days for item_id, item_stock in stock.items()},
         holiday_contexts(connection, first_day, last_day),
-        holiday_coverage(connection, first_day, last_day))
+        holiday_coverage(connection, first_day, last_day),
+        confirmed_events(connection, as_of))

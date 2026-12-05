@@ -92,8 +92,10 @@ class StubModel:
 
     def __init__(self, triple=(1.2, 1.6, 2.0), skip_items=()):
         self.triple, self.skip_items = triple, skip_items
+        self.known_through_dates = []                # what each prediction was told it may know
 
-    def predict(self, item_id, days, inputs):
+    def predict(self, item_id, days, inputs, known_through=None):
+        self.known_through_dates.append(known_through)
         return None if item_id in self.skip_items else [self.triple for _ in days]
 
 
@@ -126,6 +128,15 @@ def test_the_run_uses_the_model_when_the_backtest_chose_it_and_stores_the_range(
                                 "model_version FROM forecast ORDER BY forecast_date")
     assert [row[0] for row in forecast] == [str(day(56 + n)) for n in range(5)]
     assert forecast[0][1:] == (pytest.approx(1.6), 1.2, 1.6, 2.0, "hgb-q10-50-90@2026-07-27")
+
+
+def test_the_run_asks_the_model_for_events_confirmed_by_the_as_of_date(tmp_path, monkeypatch):
+    # A run in mid-week uses the model trained at Monday's cutoff, but an event a manager
+    # confirmed on Tuesday must still count on Wednesday: predictions are told the as-of date.
+    model = StubModel()
+    use_model(monkeypatch, model)
+    run_on_store(tmp_path)
+    assert model.known_through_dates and set(model.known_through_dates) == {day(56)}
 
 
 def test_a_model_run_records_the_model_version_training_window_and_inputs(tmp_path, monkeypatch):

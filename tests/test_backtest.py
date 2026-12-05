@@ -10,7 +10,7 @@ from src.baseline import Baseline
 from src.db import connect, initialize
 from src.forecast import ForecastInputs, ItemParams, train_model
 from src.pipeline_config import PipelineConfig
-from tests.forecast_data import ITEMS, day, make_inputs
+from tests.forecast_data import ITEMS, day, make_event, make_inputs
 
 CONFIG = PipelineConfig(baseline_weeks=4, min_history_weeks=4, horizon_cap_days=14,
                         flag_min_units=1, flag_fraction=0.10, gap_suppress_days=2,
@@ -139,6 +139,23 @@ def test_forecasts_do_not_depend_on_sales_from_the_cutoff_onward():
     assert [(r.p10, r.p50, r.p90, r.baseline) for r in before] == \
            [(r.p10, r.p50, r.p90, r.baseline) for r in after]
     assert [r.actual for r in before] != [r.actual for r in after]   # only the actuals moved
+
+
+def test_the_backtest_does_not_use_an_event_confirmed_after_the_cutoff():
+    cutoff = day(126)
+    known = [make_event(1, 20), make_event(2, 41), make_event(3, 62), make_event(4, 83)]
+    late = make_event(5, 130, decided_on=128)        # inside the scored days, confirmed after
+    # The same sales in both (the late event really happened); only what the forecast knows differs.
+    knows_late = make_inputs(ITEMS, weeks=20, noise=0.05, extra_days=0, holidays=HOLIDAYS,
+                             events=known + [late])
+    ignores_late = make_inputs(ITEMS, weeks=20, noise=0.05, extra_days=0, holidays=HOLIDAYS,
+                               events=known + [late])
+    ignores_late.events = list(known)
+    rows_a = scored_rows(knows_late, train_model(knows_late, cutoff, CONFIG), cutoff, AS_OF, CONFIG)
+    rows_b = scored_rows(ignores_late, train_model(ignores_late, cutoff, CONFIG), cutoff, AS_OF,
+                         CONFIG)
+    assert [(r.p10, r.p50, r.p90, r.baseline) for r in rows_a] == \
+           [(r.p10, r.p50, r.p90, r.baseline) for r in rows_b]
 
 
 def test_with_too_little_history_nothing_is_scored_and_the_baseline_is_used():

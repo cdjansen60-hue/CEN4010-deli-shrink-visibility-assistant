@@ -169,7 +169,8 @@ def test_the_run_record_fields_describe_the_model():
     model = train_model(make_inputs({"S0": ITEMS["S0"]}), CUTOFF, CONFIG)
     assert model.version == "hgb-q10-50-90@2026-08-24"
     assert model.training_window == "2026-06-01..2026-08-23"
-    assert "item-days, 1 items, features: weekday, holiday_context" in model.inputs_description
+    assert ("item-days, 1 items, 0 confirmed events, features: weekday, holiday_context, "
+            "event_context") in model.inputs_description
 
 
 # --------------------------------------------------------------- data store
