@@ -190,6 +190,36 @@ CREATE TABLE IF NOT EXISTS flag (
     UNIQUE (run_id, line_id)
 );
 
+-- Dashboard accounts (C8). Only the hash of a password is kept. An account is assigned to one
+-- store and department; a user is never deleted, only made inactive, so the audit log still
+-- names them.
+CREATE TABLE IF NOT EXISTS app_user (
+    username      TEXT PRIMARY KEY,
+    display_name  TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('manager', 'staff')),
+    store_id      TEXT NOT NULL,
+    department    TEXT NOT NULL,
+    active        INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at    TEXT NOT NULL
+);
+
+-- Every sign-in, denial, review, confirmation and refresh. Append-only: the triggers refuse
+-- any change or removal. username is what was typed, so a failed sign-in is recorded too.
+CREATE TABLE IF NOT EXISTS audit_log (
+    id       INTEGER PRIMARY KEY,
+    at       TEXT NOT NULL,
+    username TEXT NOT NULL,
+    action   TEXT NOT NULL,
+    target   TEXT NOT NULL DEFAULT '',
+    detail   TEXT NOT NULL DEFAULT '',
+    outcome  TEXT NOT NULL CHECK (outcome IN ('allowed', 'denied'))
+);
+CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+
 -- record_ref points at a source line or key and never holds the raw row, because a raw
 -- discard row would carry an employee identifier.
 CREATE TABLE IF NOT EXISTS exception (

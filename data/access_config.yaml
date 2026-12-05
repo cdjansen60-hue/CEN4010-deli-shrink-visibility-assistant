@@ -1,0 +1,4 @@
+# Access control (src/access.py). The dashboard serves one store and department; an account
+# assigned to any other is denied (report NFR-4).
+store_id: store-001
+department: deli
