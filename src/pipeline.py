@@ -76,7 +76,7 @@ def _ingest(connection, feeds_dir):
     summary = load_all(feeds_dir, _db_path(connection))
     sales = summary["sales"]
     if sales["status"] == "rejected":
-        raise StageFailed(f"the sales file was rejected: {sales.get('reason', '')}")
+        raise StageFailed(f"the sales file was rejected: {sales.get('reason', '')} (looked in {feeds_dir})")
     after = _last_sale(connection)
     loaded = sum(part.get("rows_loaded", 0) for part in summary.values() if isinstance(part, dict))
     detail = f"{loaded} rows loaded; sales through {after}"

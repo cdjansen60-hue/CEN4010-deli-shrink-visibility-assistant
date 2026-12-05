@@ -91,8 +91,14 @@ def test_a_missing_sales_file_fails_the_run_at_ingest(db, feeds, tmp_path):
     (partial / "sales.csv").unlink()
     result = run_pipeline(db, CONFIG, feeds_dir=partial, interpreter=MockInterpreter())
     assert (result.status, result.failed_stage) == ("failed", INGEST)
-    assert result.reason.startswith("the sales file was rejected: file not found")
+    assert result.reason == f"the sales file was rejected: file not found (looked in {partial})"
     assert stages(db, result.pipeline_run_id)[FORECAST_RISK][0] == "not_run" and count(db, "run") == 0
+
+
+def test_a_folder_that_does_not_exist_is_named_in_the_reason(db, tmp_path):
+    result = run_pipeline(db, CONFIG, feeds_dir=tmp_path / "incoming", interpreter=MockInterpreter())
+    assert (result.status, result.failed_stage) == ("failed", INGEST)
+    assert result.reason.endswith(f"(looked in {tmp_path / 'incoming'})")
 
 
 def test_a_missing_notes_file_is_not_a_failure(db, feeds, tmp_path):
