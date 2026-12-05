@@ -269,7 +269,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R15. The manager can pick the event's day or days on a calendar
 
-- **Status:** Approved 2026-12-05 (reading copy not yet updated; real report not yet changed)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** Caleb asked for a calendar on the Notes and events tab that shows the events on each day and lets the manager select a day to enter an event instead of typing the date. The tab now opens on a month grid marking each day that has a confirmed event, an event waiting for a decision, or a holiday. Selecting a day (or a first and last day) shows what is on it and puts the dates into the manager's note, for example "Home game. (event date: 2026-11-20)". Because the dates become part of the note text, the request to the interpreter is unchanged (I2: note text and today's date only) and so is the confirmation gate: the interpreter still only proposes, and the manager still confirms. A picked day outside the interpreter's window (yesterday to 14 days ahead) is refused before anything is saved. The mock interpreter now honors a date written YYYY-MM-DD, and the language model's instructions say to use one exactly.
 - **Where:** Section 7.4, flow 2, first sentence.
 - **Current text:** "**Events.** The manager types a note in C7, C3 proposes a structured candidate, and the manager confirms, edits, or rejects it."
