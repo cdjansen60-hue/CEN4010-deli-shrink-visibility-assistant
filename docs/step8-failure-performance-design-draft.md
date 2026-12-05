@@ -1,6 +1,6 @@
 # Step 8 Design Draft: Failure Handling and Performance
 
-Draft for Caleb's review, written 2026-12-05 from the design report (NFR-1, NFR-7, E9, E11, K6, the `run_log` entity in 7.3, the control logic and error table in 7.3), CLAUDE.md, and the code as of commit `8307f08`. Nothing is built yet. Decisions D1 to D7 in Section 3 are waiting for you.
+Draft for Caleb's review, written 2026-12-05 from the design report (NFR-1, NFR-7, E9, E11, K6, the `run_log` entity in 7.3, the control logic and error table in 7.3), CLAUDE.md, and the code as of commit `8307f08`. Caleb accepted D1 to D7 as recommended on 2026-12-05, and step 8 is built (see Section 4 for the measured E11 result).
 
 ## 1. What step 8 delivers
 
@@ -60,7 +60,9 @@ Not in scope: a scheduler. The prototype gives the command and says how to sched
 
 ## 4. Measured so far
 
-Measured on 2026-12-05 on this laptop, with the current code run stage by stage rather than through the planned command: 500 generated items, 26 weeks, seed 42, mock interpreter, synthetic events confirmed. Generate 1.9 s; ingest 3.2 s; interpret 0.4 s; forecast and risk with the weekly backtest redone 67.1 s (116 flags, model forecast); the same run with the backtest reused 31.9 s. So a daily run over 500 items takes about 1 to 1.5 minutes, far inside NFR-1's 30 minutes. E11 would still be measured again through the finished command, since that is what the report asks for.
+Measured on 2026-12-05 on this laptop, with the current code run stage by stage rather than through the planned command: 500 generated items, 26 weeks, seed 42, mock interpreter, synthetic events confirmed. Generate 1.9 s; ingest 3.2 s; interpret 0.4 s; forecast and risk with the weekly backtest redone 67.1 s (116 flags, model forecast); the same run with the backtest reused 31.9 s. So a daily run over 500 items takes about 1 to 1.5 minutes, far inside NFR-1's 30 minutes. Measured again through the finished command with `scripts/time_pipeline.py --items 500`: ingest 3.0 s, interpret 0.4 s, forecast and risk 53.3 s (133 flags, model forecast, weekly backtest included), calibration 0.0 s; 56.6 s in all, inside the 30-minute limit.
+
+Found while building: a forced failure is easiest to show on the demo at the ingest stage, because the demo's files are already loaded and a run against them stops at "no new sales data" before reaching forecast and risk. Both make the page stale, as D1 intends.
 
 ## 5. Test plan
 

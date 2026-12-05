@@ -36,7 +36,7 @@ Everything the system projects is labeled as an estimate and kept visibly apart 
 
 ## What is implemented
 
-Steps 1 to 7 of the build order in the report are implemented and tested: the synthetic data generator, ingestion and the exception queue, the baseline forecast and the lot risk engine, the trained forecast and its backtest, the event interpreter with its confirmation gate, the review dashboard with accounts, roles, and an audit log, and the weekly calibration and recurring-pattern report on its Reports tab. One step is not done: failure handling (step 8) is only partly there, since the stale-run banner and a single daily pipeline command do not exist yet, and a run over 500 items has not been timed. The Solution Design Report separates what was planned from what was built, and `docs/report-changes.md` lists each place where building it changed the plan.
+All eight steps of the build order in the report are implemented and tested: the synthetic data generator, ingestion and the exception queue, the baseline forecast and the lot risk engine, the trained forecast and its backtest, the event interpreter with its confirmation gate, the review dashboard with accounts, roles, and an audit log, the weekly calibration and recurring-pattern report on its Reports tab, and the daily pipeline command with its run log, the banner that marks results as stale after a failed run, and a timing of a 500-item run. The Solution Design Report separates what was planned from what was built, and `docs/report-changes.md` lists each place where building it changed the plan.
 
 ## Prerequisites
 
@@ -93,6 +93,24 @@ The demo setup is a convenience, and the same result can be reached with the ind
 
 The `--confirm-synthetic` flag confirms every event proposed from the generated notes as "synthetic backfill", which exists only so that generated history gives the model past events to learn from; on a live deployment every event goes through a manager. The `add-user` command asks for a password of at least eight characters. The dashboard reads the database named by the `DELI_DB` environment variable and falls back to `data/deli.db`. If the schema has changed since a database was made, delete the file and load again, since the schema does not migrate.
 
+## The daily command
+
+In use, one command runs the whole day: it loads the day's files, reads any new notes, forecasts and runs the risk engine, and updates the weekly calibration, logging each stage with its status and time.
+
+```
+.venv\Scripts\python.exe -m src.pipeline --feeds data/incoming --db data/deli.db
+```
+
+A missing or rejected sales file, or a day with no new sales, stops the run, since the data date cannot move forward. A failed forecast writes nothing, so the last good results stay. A failed note interpretation does not stop the forecast, and a failed weekly calibration leaves the day's flags current. Whenever the latest run failed or found no new data, the dashboard shows a red banner above the tabs naming the stage, the reason, and the run whose results are shown with how old they are, and the large date changes to "Last good data". The next successful run removes it. To see this on the demo without breaking a file, force a stage to fail (a test aid that changes no data):
+
+```
+.venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo --simulate-failure ingest
+```
+
+Running the demo setup again rebuilds the database and clears the banner. The prototype does not install a scheduler: run the command once a day after the files arrive, with Windows Task Scheduler (a daily task running the command above from the repository folder) or with cron elsewhere.
+
+A daily run over 500 generated items took 57 seconds on my laptop (3 seconds to load the files, 53 to forecast and run the risk engine including the weekly backtest), against the report's limit of 30 minutes. To measure it yourself: `.venv\Scripts\python.exe -m scripts.time_pipeline --items 500`.
+
 ## Configuration
 
 Settings live in three small YAML files, each explained line by line in its own comments, so that thresholds and windows can be tuned without touching code. `data/pipeline_config.yaml` holds the pipeline's starting values from the report: the baseline window, the 14-day forecast horizon, the flag threshold, how many missing sales days suppress a flag, the model's training and backtest windows, the event date window, and the language model used to read notes (`interpreter_model`). `data/generator_config.yaml` holds the synthetic-data parameters, such as the weekday pattern, shelf lives, and delivery sizes. `data/access_config.yaml` names the one store and department the dashboard serves, and an account assigned to any other is refused.
@@ -117,7 +135,8 @@ The suite takes a few minutes, mostly in the tests that train the forecast model
 | E10 | Unauthenticated and unassigned users are denied; no employee ID appears in any output | `tests/test_access.py`, `tests/test_dashboard_privacy.py` |
 | E12, E13, E14 | 25 flags in one list; each flag traces to its lot, forecast, context, and allocation; every projected number carries its label | `tests/test_app.py`, `tests/test_views.py` |
 | E8 | The weekly report shows projected against discarded per item, and a three-week pattern with its scans, with no lot-level claim | `tests/test_calibration.py`, `tests/test_demo_setup.py` |
-| E9, E11 | Stale-run banner and a 500-item timing | Not built yet |
+| E9 | A forced stage failure shows the stale banner with the age of the last good run | `tests/test_pipeline.py` |
+| E11 | A daily run over 500 items finishes within 30 minutes | `scripts/time_pipeline.py` (57 seconds; not part of the test suite) |
 
 Three scripts report on the forecast and the interpreter and are not part of the test suite: `python -m scripts.check_effects --data data/generated` prints how well the generated weekday, holiday, and event effects are recovered, `python -m scripts.check_event_benefit` shows how much confirmed events improve the forecast and how early they must be known, and `python -m scripts.eval_interpreter --data data/generated` scores an interpreter on the generated notes (add `--real` to use the API, which costs a small amount and is never run by the tests).
 

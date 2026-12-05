@@ -302,3 +302,27 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
   | Change | Reason | Effect on the design |
   |---|---|---|
   | Calibration uses the projection shown 3 days before each lot expired; a recurring pattern needs discards of at least one unit and 10% of the week's receipts three weeks running | A projection made on the expiration day proves nothing, and any-discard-at-all flagged about a third of the items every few weeks. | FR-10, 4.2 (Discard validation), 2.10, C6, E8. |
+
+## R17. When results count as stale, and the one daily command
+
+- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Why:** Step 8 (decisions D1, D2 and D4 in `docs/step8-failure-performance-design-draft.md`, accepted 2026-12-05). NFR-7 names only a failed run, but the error table already shows the stale banner when a file is missing "if no valid data arrived", and a day with no new sales would otherwise show yesterday's results as current. The prototype treats both as stale. A failed weekly calibration runs after the flags are written, so it does not make them stale; the page says only that the weekly report was not updated. The control logic's stages are now one command, `python -m src.pipeline`, which records each stage in the run log; the dashboard's Refresh is logged the same way. A daily run over 500 generated items took about a minute on the development laptop (E11).
+- **Where and what (three edits and an Appendix B row):**
+
+  1. **Section 5, NFR-7.**
+     - Current: "When a daily run fails, the system shall show the last successful results with a banner stating their age, and shall not present stale results as current."
+     - New: "When a daily run fails, or finds no new sales data, the system shall show the last successful results with a banner stating their age, and shall not present stale results as current."
+
+  2. **Section 7.3, control logic, the last two sentences of the "Control logic, daily run" paragraph.**
+     - Current: "Each stage records its status. A failed stage stops the stages that depend on it, and the dashboard then shows the last good results with their age."
+     - New: "Each stage records its status. A failed stage stops the stages that depend on it, and the dashboard then shows the last good results with their age. A missing or rejected sales file stops the run, since the as-of date cannot move forward; a failed note interpretation does not, since only confirmed events reach the forecast; and a failed weekly calibration leaves the day's flags current and is reported on its own."
+
+  3. **Section 7.3, error table, the "Daily run fails" row.**
+     - Current: `| Daily run fails | Last successful results with a banner showing their age. |`
+     - New: `| Daily run fails, or no new sales data arrives | Last successful results with a banner showing their age, the stage that failed, and why. |`
+
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | Results are stale when a daily run fails or finds no new sales data; a failed calibration does not make the flags stale | A day without new data would otherwise show old results as current, and the weekly report runs after the flags are written. | NFR-7, 7.3 (control logic, error table), C6, C7, E9. |
