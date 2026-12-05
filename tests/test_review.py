@@ -418,7 +418,7 @@ def imported_modules(path):
     return names
 
 
-@pytest.mark.parametrize("path", ["src/review.py", "src/access.py"])
+@pytest.mark.parametrize("path", ["src/review.py", "src/access.py", "src/views.py"])
 def test_the_layer_imports_nothing_that_could_reach_ordering_pricing_or_a_register(path):
     root = Path(__file__).resolve().parent.parent
     assert imported_modules(root / path) <= ALLOWED_IMPORTS

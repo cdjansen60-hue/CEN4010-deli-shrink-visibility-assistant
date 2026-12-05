@@ -32,6 +32,7 @@ from src.db import MODEL_FAILURE, connect, initialize, now_text, record_exceptio
 from src.effects import compute_effects
 from src.forecast import (ModelUnavailable, load_inputs, train_model, training_cutoff,
                           without_events)
+from src.notes import confirmed_events
 from src.pipeline_config import load_config
 from src.stock import EPSILON, as_of_date, replay_all
 
@@ -263,6 +264,7 @@ def run_risk(connection, config, as_of=None):
     if as_of is None:
         raise ValueError("no sales are loaded, so there is no as-of date")
     stock = replay_all(connection, as_of)
+    known_events = confirmed_events(connection, as_of)
     baselines = baseline_all(connection, stock, as_of, config)
     choice = choose_forecast(connection, stock, as_of, config)
     forecasts = model_forecasts(choice, stock, as_of, config)
@@ -288,11 +290,12 @@ def run_risk(connection, config, as_of=None):
     with connection:
         run_id = connection.execute(
             "INSERT INTO run (as_of, started_at, forecast_source, forecast_reason, "
-            "model_version, training_window, inputs) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "model_version, training_window, inputs, events_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (as_of.isoformat(), now_text(), choice.source, choice.reason,
              choice.model.version if choice.model else None,
              choice.model.training_window if choice.model else None,
-             choice.model.inputs_description if choice.model else None)).lastrowid
+             choice.model.inputs_description if choice.model else None,
+             ",".join(str(event.candidate_id) for event in known_events))).lastrowid
         connection.executemany(
             "INSERT INTO forecast (run_id, item_id, forecast_date, baseline_qty, p10_qty, "
             "p50_qty, p90_qty, model_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

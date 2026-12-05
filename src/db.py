@@ -133,7 +133,8 @@ CREATE TABLE IF NOT EXISTS run (
     forecast_reason TEXT NOT NULL DEFAULT '',
     model_version   TEXT,
     training_window TEXT,
-    inputs          TEXT
+    inputs          TEXT,
+    events_used     TEXT NOT NULL DEFAULT ''   -- ids of the confirmed events known at the as-of date
 );
 
 -- Expected daily demand per item for the days a run looked ahead. The baseline is always

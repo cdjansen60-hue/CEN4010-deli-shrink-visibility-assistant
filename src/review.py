@@ -39,6 +39,11 @@ class RefreshBusy(ReviewError):
     """Another refresh is running."""
 
 
+def _stamp():
+    """The real time, to the microsecond, so two decisions in one second keep their order."""
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
+
+
 # ------------------------------------------------------------------ the data's date
 def latest_run(connection):
     """(run id, as-of date) of the newest run, or None."""
@@ -96,7 +101,7 @@ def review_flag(connection, config, user, flag_id, decision, reason=""):
         connection.execute(
             "INSERT INTO review (line_id, flag_id, reviewer, decision, reason, projected_unsold, "
             "decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (line_id, flag_id, user.username, decision, reason, projected, now_text()))
+            (line_id, flag_id, user.username, decision, reason, projected, _stamp()))
         connection.execute("UPDATE flag SET status = ? WHERE line_id = ?", (new_status, line_id))
     return new_status
 
@@ -114,7 +119,7 @@ def record_action(connection, config, user, flag_id, kind, detail=""):
         connection.execute(
             "INSERT INTO flag_action (line_id, flag_id, kind, detail, recorded_by, recorded_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (line_id, flag_id, kind, detail, user.username, now_text()))
+            (line_id, flag_id, kind, detail, user.username, _stamp()))
 
 
 # ------------------------------------------------------------------ notes and events
