@@ -1,0 +1,161 @@
+"""Build a ready-to-view demo: generate data, load it, run the engine, create two accounts.
+
+    python -m scripts.demo_setup [--launch] [--db data/demo.db] [--items 40] [--weeks 26] [--seed 42]
+
+It does what the setup commands in CLAUDE.md do, in one step, on generated (synthetic) data:
+generate the feeds, load them, have the mock interpreter read the notes, confirm the past events
+(as "synthetic backfill", so the model has history to learn from), run the engine twice (the
+day before the data ends, then the as-of day, so the page has a previous run to compare with),
+and create a manager and a staff account. The note written on the as-of day is left waiting for
+a manager to confirm, so the confirmation step and the Refresh button can be tried.
+
+It always uses the mock interpreter, so it never calls the Anthropic API or costs anything. It
+rebuilds only the demo database (a file whose name contains "demo"); any other path needs --force.
+The accounts are for this demo database only.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from src.access import add_user, load_access_config
+from src.db import connect
+from src.generate_data import generate
+from src.ingest import load_all
+from src.interpreter import MockInterpreter, interpret_pending
+from src.notes import SYNTHETIC_DECIDER, confirm
+from src.pipeline_config import load_config
+from src.risk import run_risk
+
+ROOT = Path(__file__).resolve().parent.parent
+DEMO_DB = ROOT / "data" / "demo.db"
+DEMO_FEEDS = ROOT / "data" / "generated" / "demo"       # data/generated/ is gitignored
+DEMO_PASSWORD = "demo-password"
+DEMO_USERS = (("demo-manager", "Demo Manager", "manager"), ("demo-staff", "Demo Staff", "staff"))
+
+
+class DemoError(Exception):
+    """The demo could not be built, with a reason that is safe to show."""
+
+
+def prepare_db(db_path, force=False):
+    """Remove the old database so the demo starts clean. Only a demo database is removed unless
+    force is given, so a real database is never deleted by accident."""
+    db_path = Path(db_path)
+    if db_path.exists():
+        if "demo" not in db_path.name and not force:
+            raise DemoError(f"{db_path} is not a demo database; pass --force to replace it")
+        db_path.unlink()
+    for suffix in ("-wal", "-shm", "-journal"):
+        leftover = Path(str(db_path) + suffix)
+        if leftover.exists():
+            leftover.unlink()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def confirm_past_events(connection, as_of):
+    """Confirm every proposed event whose note was written before the as-of day, as 'synthetic
+    backfill' on the note's own date. Events from the as-of day stay proposed for a person.
+    Returns (confirmed, left waiting)."""
+    rows = connection.execute(
+        "SELECT event_candidate.id, note.note_date FROM event_candidate "
+        "JOIN note ON note.note_id = event_candidate.note_id "
+        "WHERE event_candidate.status = 'proposed' ORDER BY event_candidate.id").fetchall()
+    confirmed = 0
+    for candidate_id, note_date in rows:
+        if dt.date.fromisoformat(note_date) < as_of:
+            confirm(connection, candidate_id, SYNTHETIC_DECIDER, f"{note_date}T09:00:00+00:00")
+            confirmed += 1
+    return confirmed, len(rows) - confirmed
+
+
+def build_demo(db_path=DEMO_DB, feeds_dir=DEMO_FEEDS, n_items=40, weeks=26, seed=42,
+               previous_run=True, force=False, log=print):
+    """Build the demo database and return a summary dict."""
+    config = load_config()
+    access_config = load_access_config()
+    prepare_db(db_path, force)
+
+    log(f"1/5 Generating synthetic feeds ({n_items} items, {weeks} weeks, seed {seed})...")
+    generate(feeds_dir, n_items=n_items, weeks=weeks, seed=seed)
+    log("2/5 Loading them into the database...")
+    load_all(feeds_dir, db_path)
+
+    connection = connect(db_path)
+    try:
+        log("3/5 Reading the notes with the mock interpreter and confirming past events...")
+        interpret_pending(connection, MockInterpreter(), config)
+        as_of = dt.date.fromisoformat(connection.execute(
+            "SELECT MAX(sale_date) FROM sales_daily").fetchone()[0]) + dt.timedelta(days=1)
+        confirmed, waiting = confirm_past_events(connection, as_of)
+
+        log("4/5 Running the forecast and risk engine"
+            + (" (twice, so there is a previous run to compare with)..." if previous_run else "..."))
+        if previous_run:
+            run_risk(connection, config, as_of=as_of - dt.timedelta(days=1))
+        result = run_risk(connection, config, as_of=as_of)
+
+        log("5/5 Creating the demo accounts...")
+        for username, name, role in DEMO_USERS:
+            add_user(connection, username, name, DEMO_PASSWORD, role, access_config.store_id,
+                     access_config.department)
+        lots = connection.execute("SELECT COUNT(*) FROM lot_projection WHERE run_id = ?",
+                                  (result.run_id,)).fetchone()[0]
+    finally:
+        connection.close()
+    return dict(db=Path(db_path), as_of=as_of, run_id=result.run_id, lots=lots,
+                flags=len(result.flags), forecast_source=result.forecast_source,
+                events_confirmed=confirmed, events_waiting=waiting)
+
+
+def describe(summary):
+    db = summary["db"]
+    return "\n".join([
+        "",
+        f"Demo ready: data as of {summary['as_of']}, {summary['lots']} lots with stock, "
+        f"{summary['flags']} flagged ({summary['forecast_source']} forecast).",
+        f"{summary['events_confirmed']} past events were confirmed as 'synthetic backfill'; "
+        f"{summary['events_waiting']} event note is waiting for a manager on the Notes and events tab.",
+        "",
+        "Sign in with (demo accounts, for this demo database only):",
+        f"  manager  {DEMO_USERS[0][0]} / {DEMO_PASSWORD}   (can review, confirm events, refresh)",
+        f"  staff    {DEMO_USERS[1][0]} / {DEMO_PASSWORD}   (read-only)",
+        "",
+        "To start the dashboard:",
+        f"  PowerShell:  $env:DELI_DB = \"{db}\"; python -m streamlit run app.py",
+        f"  bash:        DELI_DB=\"{db}\" python -m streamlit run app.py",
+        "or rerun this command with --launch.",
+    ])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--db", default=str(DEMO_DB), help="the demo database (rebuilt each time)")
+    parser.add_argument("--items", type=int, default=40)
+    parser.add_argument("--weeks", type=int, default=26)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--no-previous-run", action="store_true",
+                        help="run the engine once, so there is nothing to compare with")
+    parser.add_argument("--force", action="store_true",
+                        help="allow replacing a database whose name does not contain 'demo'")
+    parser.add_argument("--launch", action="store_true", help="start the dashboard when done")
+    args = parser.parse_args()
+    try:
+        summary = build_demo(args.db, DEMO_FEEDS, args.items, args.weeks, args.seed,
+                             previous_run=not args.no_previous_run, force=args.force)
+    except DemoError as error:
+        raise SystemExit(f"Demo not built: {error}")
+    print(describe(summary))
+    if args.launch:
+        print("\nStarting the dashboard (press Ctrl+C to stop)...")
+        environment = dict(os.environ, DELI_DB=str(summary["db"]))
+        subprocess.run([sys.executable, "-m", "streamlit", "run", str(ROOT / "app.py")],
+                       env=environment, cwd=ROOT, check=False)
+
+
+if __name__ == "__main__":
+    main()
