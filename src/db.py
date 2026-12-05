@@ -18,6 +18,9 @@ SALES_EXCEED_STOCK = "sales_exceed_stock"
 INSUFFICIENT_HISTORY = "insufficient_history"
 # Exception type written when the model forecast fails and the run falls back to the baseline.
 MODEL_FAILURE = "model_failure"
+# Exception types written by the event interpreter.
+INTERPRETER_INVALID = "interpreter_invalid"          # no valid answer after one retry
+INTERPRETER_UNAVAILABLE = "interpreter_unavailable"  # the service could not be reached
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS source_file (
@@ -72,6 +75,42 @@ CREATE TABLE IF NOT EXISTS data_gap (
     item_id   TEXT NOT NULL REFERENCES item (item_id),
     sale_date TEXT NOT NULL,
     PRIMARY KEY (item_id, sale_date)
+);
+
+-- A manager's free-text note. status says where it is in interpretation: 'pending' (not yet
+-- interpreted), 'interpreted' (a candidate was proposed), 'no_event' (the interpreter judged it
+-- not an event, with a rationale), 'needs_rewrite' (the interpreter gave no valid answer twice).
+CREATE TABLE IF NOT EXISTS note (
+    note_id             TEXT PRIMARY KEY,
+    note_date           TEXT NOT NULL,
+    note_text           TEXT NOT NULL,
+    source_file_id      INTEGER NOT NULL REFERENCES source_file (id),
+    status              TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'interpreted', 'no_event', 'needs_rewrite')),
+    rationale           TEXT,
+    interpreter_version TEXT
+);
+
+-- An event the interpreter proposed. Only 'confirmed' and 'edited' rows ever reach the forecast
+-- (the confirmation gate). proposed_json keeps what the interpreter said, whatever the manager
+-- later edits. A row has a decision (who and when) exactly when it is no longer 'proposed'.
+CREATE TABLE IF NOT EXISTS event_candidate (
+    id                  INTEGER PRIMARY KEY,
+    note_id             TEXT NOT NULL REFERENCES note (note_id),
+    event_type          TEXT NOT NULL,
+    start_date          TEXT NOT NULL,
+    end_date            TEXT NOT NULL,
+    direction           TEXT NOT NULL,
+    magnitude           TEXT NOT NULL,
+    rationale           TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'proposed'
+                        CHECK (status IN ('proposed', 'confirmed', 'edited', 'rejected')),
+    decided_by          TEXT,
+    decided_at          TEXT,
+    interpreter_version TEXT NOT NULL,
+    proposed_json       TEXT NOT NULL,
+    CHECK ((status = 'proposed' AND decided_by IS NULL AND decided_at IS NULL)
+           OR (status != 'proposed' AND decided_by IS NOT NULL AND decided_at IS NOT NULL))
 );
 
 -- Outside signals the forecast can use: type 'holiday' now, weather and events later.

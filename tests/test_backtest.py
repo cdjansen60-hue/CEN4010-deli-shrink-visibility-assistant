@@ -15,7 +15,9 @@ from tests.forecast_data import ITEMS, day, make_inputs
 CONFIG = PipelineConfig(baseline_weeks=4, min_history_weeks=4, horizon_cap_days=14,
                         flag_min_units=1, flag_fraction=0.10, gap_suppress_days=2,
                         min_training_weeks=8, level_weeks=8, backtest_weeks=8,
-                        model_max_iterations=100, random_seed=42)
+                        model_max_iterations=100, random_seed=42,
+                        event_window_back_days=1, event_window_ahead_days=14, rationale_max_chars=200,
+                        interpreter_model="claude-opus-5-5")
 # A holiday every three weeks (Thursdays), so some scored weeks contain one.
 HOLIDAYS = {day(n): "Thanksgiving Day" for n in range(17, 160, 21)}
 AS_OF = day(140)                                           # a Monday, after 20 full weeks

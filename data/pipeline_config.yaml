@@ -22,6 +22,18 @@ flag_fraction: 0.10
 # for the item. A single missing day is skipped by the baseline and labeled.
 gap_suppress_days: 2
 
+# Event notes (src/notes.py). A proposed or edited event must start no earlier than this
+# many days before today and end no later than this many days after it (report I2:
+# yesterday to 14 days ahead), and its rationale may be at most this long.
+event_window_back_days: 1
+event_window_ahead_days: 14
+rationale_max_chars: 200
+
+# The Claude model that interprets notes when ANTHROPIC_API_KEY is set (otherwise the
+# deterministic mock does). A plain extraction task, so a cheaper model is plausible; compare
+# them with scripts/eval_interpreter.py before changing this.
+interpreter_model: claude-opus-5-5
+
 # Model forecast (src/forecast.py). The model needs this many weeks of history across the
 # data before it is trained; below that the run uses the baseline.
 min_training_weeks: 8

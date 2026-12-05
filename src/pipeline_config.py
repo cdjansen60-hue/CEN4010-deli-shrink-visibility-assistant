@@ -26,14 +26,26 @@ class PipelineConfig:
     backtest_weeks: int
     model_max_iterations: int
     random_seed: int
+    event_window_back_days: int
+    event_window_ahead_days: int
+    rationale_max_chars: int
+    interpreter_model: str
 
     def __post_init__(self):
         for name in ("baseline_weeks", "min_history_weeks", "horizon_cap_days",
                      "gap_suppress_days", "min_training_weeks", "level_weeks",
-                     "backtest_weeks", "model_max_iterations"):
+                     "backtest_weeks", "model_max_iterations", "event_window_ahead_days",
+                     "rationale_max_chars"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a whole number of at least 1, got {value!r}")
+        if not isinstance(self.interpreter_model, str) or not self.interpreter_model.strip():
+            raise ValueError(f"interpreter_model must be a model name, got {self.interpreter_model!r}")
+        if (isinstance(self.event_window_back_days, bool)
+                or not isinstance(self.event_window_back_days, int)
+                or self.event_window_back_days < 0):
+            raise ValueError("event_window_back_days must be a whole number from 0, got "
+                             f"{self.event_window_back_days!r}")
         if (isinstance(self.random_seed, bool) or not isinstance(self.random_seed, int)
                 or self.random_seed < 0):
             raise ValueError(f"random_seed must be a whole number from 0, got {self.random_seed!r}")

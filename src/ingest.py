@@ -92,6 +92,18 @@ def parse_sale(row, known_items):
                 qty_sold=parse_quantity(row["qty_sold"], "qty_sold", allow_zero=True)), []
 
 
+NOTE_MAX_CHARS = 1000
+
+
+def parse_note(row, known_items):
+    text = require_text(row["note_text"], "note_text")
+    if len(text) > NOTE_MAX_CHARS:
+        raise RowError(f"note_text is longer than {NOTE_MAX_CHARS} characters")
+    return dict(note_id=require_text(row["note_id"], "note_id"),
+                note_date=parse_date(row["note_date"], "note_date"),
+                note_text=text), []
+
+
 def parse_discard(row, known_items):
     # employee_id is deliberately never stored.
     return dict(scan_id=require_text(row["scan_id"], "scan_id"),
@@ -109,6 +121,7 @@ class Feed:
     key_columns: list[str]
     value_columns: list[str]
     parse_row: Callable
+    optional: bool = False      # a missing file is normal (no notes today), not an error
 
 
 FEEDS = [
@@ -121,6 +134,8 @@ FEEDS = [
          ["item_id", "sale_date"], ["qty_sold"], parse_sale),
     Feed("discards", "discards.csv", "discard", ["scan_id", "item_id", "discard_date", "qty"],
          ["scan_id"], ["item_id", "discard_date", "qty"], parse_discard),
+    Feed("notes", "notes.csv", "note", ["note_id", "note_date", "note_text"],
+         ["note_id"], ["note_date", "note_text"], parse_note, optional=True),
 ]
 
 
@@ -143,6 +158,8 @@ def load_feed(connection, feed_dir, feed):
     path = Path(feed_dir) / feed.filename
     with connection:
         if not path.is_file():
+            if feed.optional:
+                return dict(status="absent")
             return reject_file(connection, path, None, "file not found")
         raw = path.read_bytes()
         sha256 = hashlib.sha256(raw).hexdigest()
