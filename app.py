@@ -1,0 +1,421 @@
+"""Review dashboard (C7). Run it with: streamlit run app.py
+
+The page holds no rules and writes nothing itself. It reads through src/views.py and changes
+things only through src/review.py, which checks the signed-in account and writes the audit row.
+Streamlit enforces nothing, so a hidden button is a convenience, never the protection.
+
+Settings: DELI_DB (the database file, default data/deli.db). Accounts are made with
+`python -m src.access add-user`. With no ANTHROPIC_API_KEY the notes are read by a rule-based
+stand-in, and the page says so wherever a note's interpretation is shown.
+"""
+import datetime as dt
+import os
+
+import streamlit as st
+from dotenv import load_dotenv
+
+from src import access, review, views
+from src.db import connect, initialize
+from src.interpreter import make_interpreter
+from src.notes import DIRECTIONS, EDITABLE_FIELDS, EVENT_TYPES, MAGNITUDES
+from src.pipeline_config import load_config
+
+STATUSES = ("open", "reviewed", "dismissed", "expired")
+COMPARISONS = {"the previous run": views.COMPARE_PREVIOUS,
+               "the run nearest a week earlier": views.COMPARE_WEEK}
+ACTION_LABELS = {"order_reduced": "Order reduced", "rotation_tightened": "Rotation tightened",
+                 "stock_moved": "Stock moved", "other": "Other"}
+REFRESH_WARNING = ("Refreshing re-runs the forecast and usually takes under 20 seconds. This page "
+                   "will not respond until it finishes. Other signed-in users are not affected.")
+
+st.set_page_config(page_title="Deli Shrink Visibility Assistant", layout="wide")
+
+
+# ------------------------------------------------------------------ small helpers
+def flash(message, kind="success"):
+    st.session_state.setdefault("flash", []).append((kind, message))
+
+
+def show_flash():
+    for kind, message in st.session_state.pop("flash", []):
+        {"success": st.success, "error": st.error, "info": st.info}[kind](message)
+
+
+def attempt(action, success_message=None):
+    """Run a change through the review layer. A refusal is shown, never raised at the user."""
+    try:
+        result = action()
+    except (access.AccessDenied, review.ReviewError) as error:
+        flash(str(error), "error")
+        st.rerun()          # messages are shown at the top of the next run
+        return None
+    if success_message:
+        flash(success_message)
+    return result if result is not None else True
+
+
+def tier_caption(shown):
+    return f"{shown.text}  ·  {shown.tier_name}"
+
+
+# ------------------------------------------------------------------ sign-in
+def render_sign_in(connection, access_config):
+    st.title("Deli Shrink Visibility Assistant")
+    st.caption("Decision support only. It never orders, rotates, discards or marks anything down.")
+    with st.form("sign_in"):
+        username = st.text_input("Username")
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Sign in")
+    if submitted:
+        try:
+            st.session_state["user"] = access.authenticate(connection, access_config, username,
+                                                           password)
+            st.rerun()
+        except access.AccessDenied as error:
+            st.error(str(error))
+
+
+# ------------------------------------------------------------------ sidebar and header
+def render_sidebar(connection, access_config, config, user, is_manager):
+    with st.sidebar:
+        st.write(f"**{user.display_name}**  \n{user.role}, {user.store_id} / {user.department}")
+        if st.button("Sign out"):
+            st.session_state.pop("user", None)
+            st.rerun()
+        st.divider()
+        if not is_manager:
+            st.caption("Your role is read-only.")
+            return
+        if st.session_state.get("confirm_refresh"):
+            st.warning(REFRESH_WARNING)
+            yes, no = st.columns(2)
+            if yes.button("Refresh now"):
+                st.session_state["confirm_refresh"] = False
+                with st.spinner("Refreshing the forecasts..."):
+                    result = attempt(lambda: review.refresh(connection, access_config, user, config))
+                if result:
+                    flash(f"Refreshed: run {result.run_id}, {len(result.flags)} flags, "
+                          f"{result.forecast_source} forecast.")
+                st.rerun()
+            if no.button("Cancel"):
+                st.session_state["confirm_refresh"] = False
+                st.rerun()
+        elif st.button("Refresh forecasts"):
+            st.session_state["confirm_refresh"] = True
+            st.rerun()
+        st.caption("A confirmed event reaches the forecast at the next refresh or daily run.")
+
+
+def render_run_header(header):
+    st.write(f"**Run {header.run_id}**, data as of **{header.as_of}** "
+             f"(started {header.started_at[:16].replace('T', ' ')} UTC). "
+             "Dates here are the data's dates, not today's.")
+    st.write(header.forecast_label)
+    if header.forecast_reason:
+        st.caption(header.forecast_reason)
+    if header.previous_run_id:
+        st.write(f"Compared with run {header.previous_run_id} (data as of {header.previous_as_of}).")
+    else:
+        st.write("No earlier run to compare with.")
+    for label, dates, who in header.events_confirmed_since:
+        st.info(f"Confirmed since the previous run: {label}, {dates} (by {who}).")
+
+
+# ------------------------------------------------------------------ flags
+def flag_table(rows):
+    table = []
+    for row in rows:
+        spread = ""
+        if row.projected_low is not None:
+            spread = f" ({row.projected_low.value:.1f} to {row.projected_high.value:.1f})"
+        table.append({
+            "Rank": row.rank,
+            "Item": row.item_description,
+            "Lot": row.line_id,
+            "Expires in (tier 1)": row.days_to_expiration.text,
+            "Est. stock (tier 2)": row.estimated_stock.text,
+            "Projected unsold (tier 2)": row.projected_unsold.text + spread,
+            "Change": views.describe_change(row.change),
+            "Events": views.describe_chips(row.chips),
+            "Status": row.status,
+            "Reason": row.reason,
+        })
+    return table
+
+
+def render_flags(connection, access_config, user, is_manager):
+    left, right = st.columns([2, 3])
+    compare_name = left.selectbox("Compare with", list(COMPARISONS))
+    statuses = right.multiselect("Show flags that are", STATUSES, default=list(STATUSES))
+    flags = views.flag_list(connection, COMPARISONS[compare_name], set(statuses))
+    if flags is None:
+        st.info("No run yet. Run `python -m src.risk` or ask a manager to refresh.")
+        return
+    render_run_header(flags.header)
+    st.subheader(f"{len(flags.rows)} flags, soonest expiration first")
+    st.caption("Every projected number is tier 2: an estimate, not an observed fact.")
+    if flags.rows:
+        st.dataframe(flag_table(flags.rows), hide_index=True, width="stretch")
+    else:
+        st.write("No flags match.")
+    if flags.cleared:
+        with st.expander(f"Cleared since the last run ({len(flags.cleared)})"):
+            for cleared in flags.cleared:
+                st.write(f"**{cleared.item_description}**, lot {cleared.line_id}, was "
+                         f"{cleared.previous_projected.text} projected unsold. {cleared.why}")
+    if flags.rows:
+        labels = {f"{row.rank}. {row.item_description}, lot {row.line_id}": row for row in flags.rows}
+        chosen = st.selectbox("Open a flag", list(labels))
+        render_flag_detail(connection, access_config, user, is_manager, labels[chosen],
+                           COMPARISONS[compare_name], flags.header)
+
+
+def render_flag_detail(connection, access_config, user, is_manager, row, compare, header):
+    basis = views.flag_basis(connection, row.flag_id, compare)
+    st.subheader(f"{row.item_description}, lot {row.line_id}")
+    st.write(row.reason)
+    status = f"**Status: {row.status}**"
+    if row.status_by:
+        status += f" (by {row.status_by}, {row.status_at[:16].replace('T', ' ')} UTC)"
+    st.write(status)
+    if row.dismissal_note:
+        st.warning(row.dismissal_note)
+    if row.change is not None:
+        st.write(f"Change since run {header.previous_run_id}: {views.describe_change(row.change)}")
+    if row.without_events_line:
+        st.write(row.without_events_line)
+
+    lot_col, forecast_col = st.columns(2)
+    with lot_col:
+        st.markdown("**1. The lot** (what was recorded)")
+        st.write(f"Received: {tier_caption(basis.lot.received_qty)}")
+        st.write(f"Received on {basis.lot.receipt_date}, expires {basis.lot.expiration_date}, "
+                 f"from {basis.lot.source_file}  ·  tier 1, observed")
+        st.markdown("**4. Stock allocation**")
+        st.write(basis.allocation.assumption)
+        st.write(f"Estimated stock of this lot: {tier_caption(basis.allocation.this_lot_estimate)}")
+        for other in basis.allocation.other_lots:
+            expires = other.expiration_date or "no expiration date"
+            estimate = f", estimated {other.estimated_stock.text}  ·  tier 2" if other.estimated_stock else ""
+            st.caption(f"Other lot {other.line_id}: received {other.received_qty.text}, "
+                       f"expires {expires}{estimate}")
+    with forecast_col:
+        st.markdown("**2. The forecast** (per day until the lot expires)")
+        st.caption(f"{basis.forecast.source} forecast, tier 2, projected"
+                   + (f"  ·  {basis.forecast.model_version}" if basis.forecast.model_version else "")
+                   + f"  ·  {basis.forecast.reason}")
+        st.dataframe([{
+            "Day": str(day.day), "Baseline (tier 2)": day.baseline.text,
+            "10th pct (tier 2)": day.p10.text if day.p10 else "",
+            "Median (tier 2)": day.p50.text if day.p50 else "",
+            "90th pct (tier 2)": day.p90.text if day.p90 else ""} for day in basis.forecast.days],
+            hide_index=True, width="stretch")
+        st.write(f"Expected demand until expiry: {tier_caption(basis.forecast.expected_demand)}")
+        if basis.forecast.change:
+            change = basis.forecast.change
+            note = "" if change.same_source else " (the forecast source changed, so this is not like for like)"
+            st.write(f"Run {header.previous_run_id} expected {change.before.text} for the same days "
+                     f"({change.change.text if change.change else 'n/a'}){note}.")
+
+    st.markdown("**3. Context used**")
+    if basis.context.holidays:
+        st.write("Holidays: " + "; ".join(f"{name} ({day})" for day, name in basis.context.holidays)
+                 + "  ·  tier 1, observed")
+    for event in basis.context.events:
+        effect = f", the model's estimate {event.effect.text} (tier 2)" if event.effect else \
+            ", no effect learned (too little history)"
+        st.write(f"{event.label} {event.dates}, {event.direction}/{event.magnitude}, confirmed by "
+                 f"{event.decided_by}{effect}. \"{event.rationale}\"")
+    if basis.context.events_note:
+        st.write(basis.context.events_note)
+
+    if not is_manager:
+        st.caption("Your role is read-only, so there are no review controls.")
+        return
+    render_review_controls(connection, access_config, user, row)
+
+
+def render_review_controls(connection, access_config, user, row):
+    st.markdown("**Review** (recorded only; nothing is ordered, rotated, discarded or marked down)")
+    buttons = st.columns(3)
+    if row.status in ("open", "dismissed") and buttons[0].button("Mark reviewed", key=f"rev{row.flag_id}"):
+        attempt(lambda: review.review_flag(connection, access_config, user, row.flag_id, "reviewed"),
+                "Marked reviewed.")
+        st.rerun()
+    if row.status in ("reviewed", "dismissed") and buttons[1].button("Reopen", key=f"reo{row.flag_id}"):
+        attempt(lambda: review.review_flag(connection, access_config, user, row.flag_id, "reopened"),
+                "Reopened.")
+        st.rerun()
+    with st.form(f"dismiss{row.flag_id}"):
+        reason = st.text_input("Reason for dismissing (required)")
+        if st.form_submit_button("Dismiss"):
+            if attempt(lambda: review.review_flag(connection, access_config, user, row.flag_id,
+                                                  "dismissed", reason), "Dismissed."):
+                st.rerun()
+    with st.form(f"action{row.flag_id}"):
+        st.write("Record an action you took outside this system")
+        kind = st.selectbox("What was done", list(ACTION_LABELS), format_func=ACTION_LABELS.get)
+        detail = st.text_input("Details (required for Other)")
+        if st.form_submit_button("Record action"):
+            if attempt(lambda: review.record_action(connection, access_config, user, row.flag_id,
+                                                    kind, detail), "Action recorded."):
+                st.rerun()
+
+
+# ------------------------------------------------------------------ notes and events
+def render_notes(connection, access_config, config, user, is_manager, interpreter):
+    if interpreter.version.startswith("mock"):
+        st.warning("Mock interpreter: no ANTHROPIC_API_KEY is set, so notes are read by a "
+                   "rule-based stand-in, not a language model.")
+    else:
+        st.caption(f"Notes are read by {interpreter.label()}. Only the note text and the data's "
+                   "date are sent.")
+    if is_manager:
+        with st.form("new_note"):
+            text = st.text_area("Write a note about something that could change sales "
+                                "(a game, a storm, a promotion)")
+            if st.form_submit_button("Submit note"):
+                result = attempt(lambda: review.submit_note(connection, access_config, user, text,
+                                                            interpreter, config))
+                if result:
+                    flash(f"{result.note_id}: {result.message}", "info")
+                    st.rerun()
+        if any(note.status == "pending" for note in views.notes_view(connection)) \
+                and st.button("Try the pending notes again"):
+            attempt(lambda: review.retry_pending_notes(connection, access_config, user,
+                                                       interpreter, config), "Tried again.")
+            st.rerun()
+    else:
+        st.caption("Your role is read-only: you can read notes and events but not write or decide.")
+    for note in views.notes_view(connection):
+        render_note(connection, access_config, config, user, is_manager, note)
+
+
+def render_note(connection, access_config, config, user, is_manager, note):
+    candidate = note.candidate
+    title = f"{note.note_id} ({note.note_date}): {note.text[:70]}"
+    with st.expander(title, expanded=bool(candidate and candidate.status == "proposed")):
+        st.write(note.text)
+        if note.interpreter:
+            st.caption(f"Read by: {note.interpreter}")
+        if candidate is None:
+            st.write({"no_event": f"Not an event: {note.rationale}",
+                      "needs_rewrite": f"Could not be read ({note.rationale}). Please rewrite it.",
+                      "pending": "Waiting for the interpreter."}.get(note.status, note.status))
+            return
+        st.write(f"**{candidate.label}**, {candidate.dates}, {candidate.direction}, "
+                 f"{candidate.magnitude}. {candidate.rationale}")
+        st.write(f"Status: **{candidate.status}**"
+                 + (f" (by {candidate.decided_by})" if candidate.decided_by else ""))
+        if candidate.original:
+            st.caption("Proposed originally: "
+                       + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in candidate.original.items()
+                                   if k != "rationale"))
+        st.write(candidate.effect_text)
+        if candidate.status == "proposed" and is_manager:
+            render_event_controls(connection, access_config, config, user, candidate)
+
+
+def render_event_controls(connection, access_config, config, user, candidate):
+    key = candidate.candidate_id
+    confirm, reject = st.columns(2)
+    if confirm.button("Confirm", key=f"conf{key}"):
+        attempt(lambda: review.decide_event(connection, access_config, user, key, "confirm"),
+                "Confirmed. It reaches the forecast at the next refresh.")
+        st.rerun()
+    if reject.button("Reject", key=f"rej{key}"):
+        attempt(lambda: review.decide_event(connection, access_config, user, key, "reject"),
+                "Rejected.")
+        st.rerun()
+    with st.form(f"edit{key}"):
+        st.write("Or confirm it with changes")
+        event_type = st.selectbox("Type", EVENT_TYPES, index=EVENT_TYPES.index(candidate.event_type))
+        direction = st.selectbox("Direction", DIRECTIONS, index=DIRECTIONS.index(candidate.direction))
+        magnitude = st.selectbox("Magnitude", MAGNITUDES, index=MAGNITUDES.index(candidate.magnitude))
+        start_text = candidate.dates.split(" to ")[0]
+        end_text = candidate.dates.split(" to ")[-1]
+        start = st.date_input("Starts", dt.date.fromisoformat(start_text))
+        end = st.date_input("Ends", dt.date.fromisoformat(end_text))
+        if st.form_submit_button("Confirm with changes"):
+            changes = {"event_type": event_type, "direction": direction, "magnitude": magnitude,
+                       "start_date": start, "end_date": end}
+            changes = {name: value for name, value in changes.items() if name in EDITABLE_FIELDS}
+            if attempt(lambda: review.decide_event(connection, access_config, user, key, "edit",
+                                                   config, changes), "Confirmed with your changes."):
+                st.rerun()
+
+
+# ------------------------------------------------------------------ exceptions and log
+def render_exceptions(connection, access_config, user, is_manager):
+    show_resolved = st.checkbox("Also show resolved")
+    items = views.exceptions_view(connection, status=None if show_resolved else "open")
+    if not items:
+        st.write("No exceptions.")
+        return
+    st.dataframe([{"Id": item.exception_id, "Type": item.type, "Record": item.record_ref,
+                   "Reason": item.reason, "Status": item.status, "Raised": item.created_at[:16],
+                   "Resolved by": item.resolved_by or "", "Note": item.resolution_note or ""}
+                  for item in items], hide_index=True, width="stretch")
+    open_items = [item for item in items if item.status == "open"]
+    if is_manager and open_items:
+        with st.form("resolve"):
+            chosen = st.selectbox("Resolve", [f"{i.exception_id}: {i.type} {i.record_ref}"
+                                              for i in open_items])
+            note = st.text_input("What was done (required)")
+            if st.form_submit_button("Mark resolved"):
+                exception_id = int(chosen.split(":")[0])
+                if attempt(lambda: review.resolve_exception(connection, access_config, user,
+                                                            exception_id, note), "Marked resolved."):
+                    st.rerun()
+
+
+def render_log(connection):
+    entries = views.action_log(connection)
+    if not entries:
+        st.write("Nothing recorded yet.")
+        return
+    st.dataframe([{"When (UTC)": e.at[:19].replace("T", " "), "Who": e.who, "What": e.what,
+                   "Item": e.item_description, "Lot": e.line_id, "Detail": e.detail}
+                  for e in entries], hide_index=True, width="stretch")
+
+
+# ------------------------------------------------------------------ the page
+def main():
+    load_dotenv()
+    config = load_config()
+    access_config = access.load_access_config()
+    connection = connect(os.environ.get("DELI_DB", "data/deli.db"))
+    try:
+        initialize(connection)
+        user = st.session_state.get("user")
+        if user is None:
+            render_sign_in(connection, access_config)
+            return
+        try:
+            user = access.authorize(connection, access_config, user, "view")
+        except access.AccessDenied as error:
+            st.session_state.pop("user", None)
+            st.error(str(error))
+            return
+        is_manager = user.role == "manager"
+        interpreter = make_interpreter(config)
+        render_sidebar(connection, access_config, config, user, is_manager)
+        st.title("Deli Shrink Visibility Assistant")
+        show_flash()
+        flags_tab, notes_tab, exceptions_tab, log_tab, reports_tab = st.tabs(
+            ["Flags", "Notes and events", "Exceptions", "Action log", "Reports"])
+        with flags_tab:
+            render_flags(connection, access_config, user, is_manager)
+        with notes_tab:
+            render_notes(connection, access_config, config, user, is_manager, interpreter)
+        with exceptions_tab:
+            render_exceptions(connection, access_config, user, is_manager)
+        with log_tab:
+            render_log(connection)
+        with reports_tab:
+            st.write("Calibration and pattern reports arrive with step 7.")
+    finally:
+        connection.close()
+
+
+main()

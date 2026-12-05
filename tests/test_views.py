@@ -431,6 +431,7 @@ def test_shown_says_what_it_is_and_formats_itself():
     assert observed(12, "lb").tier_name == "tier 1, observed"
     assert projected(12.34, "%").text == "+12%" and projected(-10.0, "%").text == "-10%"
     assert projected(None, "lb").text == "n/a"
+    assert observed(5, "days").text == "5 days" and observed(1, "days").text == "1 day"
 
 
 def test_building_the_views_changes_nothing_in_the_database(store, monkeypatch):

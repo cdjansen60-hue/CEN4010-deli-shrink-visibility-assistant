@@ -39,8 +39,11 @@ class Shown:
     def text(self):
         if self.value is None:
             return "n/a"
-        number = f"{self.value:+.0f}%" if self.unit == "%" else f"{self.value:.1f} {self.unit}".strip()
-        return number
+        if self.unit == "%":
+            return f"{self.value:+.0f}%"
+        if self.unit == "days":
+            return f"{self.value:.0f} day" + ("" if round(self.value) == 1 else "s")
+        return f"{self.value:.1f} {self.unit}".strip()
 
     @property
     def tier_name(self):
@@ -214,6 +217,7 @@ class FlagBasis:
 @dataclass(frozen=True)
 class CandidateView:
     candidate_id: int
+    event_type: str
     label: str
     dates: str
     direction: str
@@ -369,6 +373,23 @@ def _lot_status(connection, line_id, flag_status, expiration, as_of):
     if decision and decision[1] != "reopened":
         return status, decision[0], decision[4], decision
     return status, None, None, decision
+
+
+def describe_change(change):
+    """One short phrase for the change column: 'Worse, +2.0 lb (was 4.0 lb)', 'New', and so on."""
+    if change is None:
+        return "no earlier run"
+    if change.kind == "New":
+        return "New"
+    if change.kind == "Unchanged":
+        return f"Unchanged ({change.previous.text})"
+    return f"{change.kind}, {change.delta.value:+.1f} {change.delta.unit} (was {change.previous.text})"
+
+
+def describe_chips(chips):
+    """The events and holidays on a flag as one line: 'Home game +10%; Founders Day: no effect learned'."""
+    return "; ".join(f"{chip.label} {chip.effect.text}" if chip.effect is not None
+                     else f"{chip.label}: no effect learned" for chip in chips)
 
 
 # ------------------------------------------------------------------ the flag list
@@ -607,7 +628,7 @@ def _candidate_view(connection, candidate, effects, run_source):
     original = None
     if status == "edited":
         original = json.loads(proposed_json)
-    return CandidateView(candidate_id, _event_label(event_type), _dates_text(start, end), direction,
+    return CandidateView(candidate_id, event_type, _event_label(event_type), _dates_text(start, end), direction,
                          magnitude, rationale, status, by, at, interpreter_label(version),
                          version == MOCK_VERSION, effect_text, original)
 
