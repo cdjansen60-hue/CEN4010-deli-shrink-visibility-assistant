@@ -29,7 +29,9 @@ from dataclasses import dataclass, field
 from src.backtest import ensure_backtest
 from src.baseline import baseline_all
 from src.db import MODEL_FAILURE, connect, initialize, now_text, record_exception_once
-from src.forecast import ModelUnavailable, load_inputs, train_model, training_cutoff
+from src.effects import compute_effects
+from src.forecast import (ModelUnavailable, load_inputs, train_model, training_cutoff,
+                          without_events)
 from src.pipeline_config import load_config
 from src.stock import EPSILON, as_of_date, replay_all
 
@@ -67,6 +69,7 @@ class Flag:
     projected_unsold_low: float | None = None      # empty for a baseline flag
     projected_unsold_high: float | None = None
     forecast_source: str = BASELINE
+    projected_unsold_no_events: float | None = None     # a model flag only
 
 
 @dataclass
@@ -220,18 +223,37 @@ def choose_forecast(connection, stock, as_of, config):
         return ForecastChoice(BASELINE, reason, inputs=inputs)
 
 
-def model_forecasts(choice, stock, as_of, config):
-    """{item_id: ModelForecast} for the days from the as-of date through the horizon cap."""
+def model_forecasts(choice, stock, as_of, config, inputs=None):
+    """{item_id: ModelForecast} for the days from the as-of date through the horizon cap.
+    `inputs` replaces the run's inputs, to ask the same model a what-if question."""
     if choice.source != MODEL:
         return {}
+    inputs = inputs or choice.inputs
     days = [as_of + dt.timedelta(days=offset) for offset in range(config.horizon_cap_days)]
     forecasts = {}
     for item_id in stock:
-        predictions = choice.model.predict(item_id, days, choice.inputs, known_through=as_of)
+        predictions = choice.model.predict(item_id, days, inputs, known_through=as_of)
         if predictions is not None:
             forecasts[item_id] = ModelForecast(dict(zip(days, predictions)),
                                                choice.inputs.context_available)
     return forecasts
+
+
+def projections_without_events(choice, stock, flags, as_of, config):
+    """{line_id: projected unsold} for the flagged lots if no confirmed event counted, from the
+    same model. Empty for a baseline run, which uses no events."""
+    if choice.source != MODEL or not flags:
+        return {}
+    flagged_items = {flag.item_id for flag in flags}
+    forecasts = model_forecasts(choice, {item_id: stock[item_id] for item_id in flagged_items},
+                                as_of, config, inputs=without_events(choice.inputs))
+    wanted = {flag.line_id for flag in flags}
+    result = {}
+    for item_id, forecast in forecasts.items():
+        projections, _, _ = project_lots(stock[item_id].open_lots(as_of), forecast.p50_on, as_of,
+                                         config.horizon_cap_days)
+        result.update({p.line_id: p.projected_unsold for p in projections if p.line_id in wanted})
+    return result
 
 
 def run_risk(connection, config, as_of=None):
@@ -257,6 +279,11 @@ def run_risk(connection, config, as_of=None):
             forecast_rows.append((item_id, day.isoformat(), baselines[item_id].demand_on(day),
                                   *percentiles, choice.model.version if model_item else None))
     ranked = rank_flags(all_flags)
+    unsold_without_events = projections_without_events(choice, stock, ranked, as_of, config)
+    for flag in ranked:
+        flag.projected_unsold_no_events = unsold_without_events.get(flag.line_id)
+    effects = (compute_effects(choice.model, choice.inputs, sorted(forecasts), as_of, config)
+               if choice.source == MODEL else [])
 
     with connection:
         run_id = connection.execute(
@@ -272,13 +299,19 @@ def run_risk(connection, config, as_of=None):
             [(run_id, *row) for row in forecast_rows])
         connection.executemany(
             "INSERT INTO flag (run_id, line_id, days_to_expiration, estimated_stock, "
-            "projected_unsold_low, projected_unsold, projected_unsold_high, threshold, rank, "
+            "projected_unsold_low, projected_unsold, projected_unsold_high, "
+            "projected_unsold_no_events, threshold, rank, "
             "forecast_source, data_labels, allocation_assumption, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, " + LOT_STATUS_SQL + ")",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, " + LOT_STATUS_SQL + ")",
             [(run_id, flag.line_id, flag.days_to_expiration, flag.estimated_stock,
               flag.projected_unsold_low, flag.projected_unsold, flag.projected_unsold_high,
-              flag.threshold, flag.rank, flag.forecast_source, "; ".join(flag.labels),
-              ALLOCATION_ASSUMPTION, flag.line_id) for flag in ranked])
+              flag.projected_unsold_no_events, flag.threshold, flag.rank, flag.forecast_source,
+              "; ".join(flag.labels), ALLOCATION_ASSUMPTION, flag.line_id) for flag in ranked])
+        connection.executemany(
+            "INSERT INTO forecast_effect (run_id, kind, ref, label, start_date, end_date, "
+            "effect_pct, items, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(run_id, e.kind, e.ref, e.label, e.start_date.isoformat(), e.end_date.isoformat(),
+              e.effect_pct, e.items, e.note) for e in effects])
     return RunResult(run_id, as_of, ranked, all_skipped, choice.source, choice.reason)
 
 

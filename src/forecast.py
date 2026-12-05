@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
@@ -88,6 +88,21 @@ class ForecastInputs:
         skipped = self.no_stock_days.get(item_id, ())
         return [(day, qty) for day, qty in sorted(self.sales.get(item_id, {}).items())
                 if day < before and day not in skipped]
+
+
+def without_events(inputs, candidate_ids=None):
+    """A copy of the inputs with the given confirmed events left out (all of them if None). Used
+    to ask the same model what a forecast would be without an event."""
+    kept = [] if candidate_ids is None else [event for event in inputs.events
+                                             if event.candidate_id not in candidate_ids]
+    return replace(inputs, events=kept, _event_maps={})
+
+
+def without_holidays(inputs, days):
+    """A copy of the inputs in which the given days are ordinary days, not holidays."""
+    contexts = {day: ("none" if day in days else category)
+                for day, category in inputs.contexts.items()}
+    return replace(inputs, contexts=contexts, _event_maps={})
 
 
 @dataclass

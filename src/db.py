@@ -168,6 +168,23 @@ CREATE TABLE IF NOT EXISTS backtest (
     reason              TEXT NOT NULL
 );
 
+-- How much each confirmed event and holiday inside a run's horizon moves the model's forecast
+-- (the median change across items, from asking the same model with and without it). A model
+-- estimate, tier 2. effect_pct is empty when the model learned nothing about it (see note). A
+-- baseline run stores none.
+CREATE TABLE IF NOT EXISTS forecast_effect (
+    run_id     INTEGER NOT NULL REFERENCES run (id),
+    kind       TEXT NOT NULL CHECK (kind IN ('event', 'event_before', 'holiday')),
+    ref        TEXT NOT NULL,
+    label      TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date   TEXT NOT NULL,
+    effect_pct REAL,
+    items      INTEGER NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (run_id, kind, ref)
+);
+
 -- Everything here is a tier 2 projection, never an observed fact. The low and high
 -- columns are empty for a flag made from the baseline forecast (a point forecast).
 CREATE TABLE IF NOT EXISTS flag (
@@ -179,6 +196,7 @@ CREATE TABLE IF NOT EXISTS flag (
     projected_unsold_low  REAL,
     projected_unsold      REAL NOT NULL,
     projected_unsold_high REAL,
+    projected_unsold_no_events REAL,
     threshold             REAL NOT NULL,
     rank                  INTEGER NOT NULL,
     status                TEXT NOT NULL DEFAULT 'open'
