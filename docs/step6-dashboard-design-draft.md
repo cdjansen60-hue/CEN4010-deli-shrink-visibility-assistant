@@ -124,3 +124,14 @@ Not in scope: the stale-run banner and failure handling (step 8, E9), the weekly
 ## 5. New files and changes
 
 New: `src/access.py`, `src/review.py`, `src/views.py`, `app.py`, and tests for each. Changed: `src/db.py` (four tables plus `forecast_effect`, the new `flag` column, audit triggers), `src/risk.py` (a new run's flags inherit the lot's status; the run stores event and holiday effects and the no-events projection), `src/forecast.py` (a prediction with one event or holiday removed), `README.md` and `CLAUDE.md` (how to create a user and run the dashboard). Streamlit is already in `requirements.txt`.
+
+## 6. Built differently from this draft
+
+Written 2026-12-05 after the build, so the draft and the code can be compared.
+- **The refresh confirmation** is an inline block in the sidebar (a warning, Refresh now and Cancel), not a pop-up dialog. It behaves the same and Streamlit's test runner can drive it. The text says "usually under 20 seconds": measured 5.8 seconds, and 15.8 when the weekly backtest has to be redone.
+- **A flag's basis** lists the item's other open lots with their recorded quantities and dates, and an estimate only for a lot this run flagged. Showing every lot's estimate would need the stock replay again at read time, a second code path that could disagree with the run.
+- **`run.events_used`** (the ids of the confirmed events a run knew about) was added so "confirmed since the previous run" is exact. Comparing decision dates does not work, because an event confirmed on the page carries the data's date, which can equal the previous run's.
+- **Event decisions on the page** are stamped with the data's date (design draft D6) and the real time of day, so the next refresh counts them. Reviews, actions and the audit log keep the real time, to the microsecond.
+- **Access settings** (store and department) are in `data/access_config.yaml`, a separate file for C8, not in `pipeline_config.yaml`.
+- **Effects of the day before an event** are their own rows (`event_before`), and each holiday day has its own row, because the model learns the day before and after a holiday as separate categories.
+- **`README.md`** was not touched; it is empty and is a final deliverable. The commands are in `CLAUDE.md`.

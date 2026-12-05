@@ -179,3 +179,67 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
   | Change | Reason | Effect on the design |
   |---|---|---|
   | Limitations added: events help only after confirmation; interpreter accuracy is measured on synthetic notes | Measured in the prototype: events known a day ahead help, events known only at a Monday cutoff do not, and the mock interpreter's scores are not evidence about a language model. | 2.10, FR-3, E5, E6. |
+
+## R11. A manager can refresh the forecasts from the dashboard
+
+- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Why:** S3 says that once the manager confirms the event, "Friday demand rises, the projection falls to 0 lb, and the flag clears." Without a refresh the manager would wait for the next daily run to see that. The dashboard has a manager-only "Refresh forecasts" button behind a confirmation (a run takes about 6 seconds, up to about 16 when the weekly backtest has to be redone, and the page does not respond meanwhile). A run lock allows one refresh at a time. A refresh runs C4 and C5 exactly as the daily run does and does not order, rotate, discard or mark anything down.
+- **Where:** Section 7.3, interface table, the I5 row.
+- **Current text:** "Read flags, candidates, exceptions, and reports. Write notes, confirmations, edits, rejections, reviews, dismissals, and action records. No operation writes outside C2."
+- **New text:** "Read flags, candidates, exceptions, and reports. Write notes, confirmations, edits, rejections, reviews, dismissals, and action records. A manager may also request a refresh, which re-runs the forecast and the risk engine and writes a new run to C2. No operation writes outside C2."
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | The dashboard can request a refresh of the forecasts | A confirmed event should change the flags when the manager confirms it (S3), not a day later. | I5 (7.3), C7, S3. The refresh is audited, limited to managers and to one at a time. |
+
+## R12. The dashboard shows what changed since the last run and how much events move the forecast
+
+- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Why:** Caleb asked that it be obvious what the numbers were last period, what they are now, and how any events affect the forecast (for example "severe weather -10%"). Each run now stores the model's estimate of each confirmed event's and holiday's effect (it asks the same trained model with and without the event and keeps the median change across items), and each model flag stores what its projection would be without confirmed events. The dashboard compares each flag and each item's expected demand with the previous run (or the run nearest a week earlier), lists the flags that cleared and why where stored data supports a reason, and shows the events and holidays inside each lot's selling days.
+- **Where and what (three edits and an Appendix B row):**
+
+  1. **Section 7.3, information structures, new row directly after the "forecast" row.**
+     - New: `| forecast_effect | run, kind (event, day before an event, or holiday), reference, dates, effect (percent change in the forecast, empty when the model learned nothing about it), number of items |`
+
+  2. **Section 7.3, information structures, the "flag" row.**
+     - Current: `| flag | run, lot, days to expiration, estimated stock, projected unsold (low, point, high), threshold, rank, status (open, reviewed, dismissed, expired), tier 2, references to forecast, events, and allocation assumption |`
+     - New: `| flag | run, lot, days to expiration, estimated stock, projected unsold (low, point, high), projected unsold without events, threshold, rank, status (open, reviewed, dismissed, expired), tier 2, references to forecast, events, and allocation assumption |`
+
+  3. **Section 7.4, flow 4, first sentence.**
+     - Current: "The manager reads the ranked list and a flag's basis, then reviews or dismisses it with a reason and records any action taken outside the system."
+     - New: "The manager reads the ranked list and a flag's basis, including how each flag and its expected demand changed since the previous run and how much each confirmed event and holiday moved the forecast (the model's estimate), then reviews or dismisses it with a reason and records any action taken outside the system."
+
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | The dashboard shows changes since the previous run and the estimated effect of each event and holiday | A manager needs to see what the numbers were, what they are now, and why an event moved them. | 7.3 (forecast_effect, flag), 7.4 (flow 4), FR-7, C5, C7. The effects are tier 2 model estimates; a baseline run shows none. |
+
+- **Figures:** the AI that drafted this cannot see Figures 1 and 2. Check whether either shows what the dashboard displays and report anything that mentions it.
+
+## R13. A review decision belongs to the lot, and record corrections are not built
+
+- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Why:** Each daily run writes new flag rows, so a status kept only on a flag row would reset every day. The prototype keeps the decision on the lot: a reviewed or dismissed lot stays that way in later runs. A dismissed lot whose projection later rises is not reopened by itself (that would bring back flags the manager already decided on, the alert-fatigue risk R2); the dashboard shows "Dismissed at 4.0 lb projected unsold; now 6.0 lb" so the manager can reopen it. Separately, flow 4 describes storing a correction to a lot or event record beside the original, and the prototype does not build that (agreed 2026-12-05, no evidence item needs it), so the report needs to say so. The review record also changed shape: the action taken is its own record, since actions can be recorded after the decision.
+- **Where and what (four edits and an Appendix B row):**
+
+  1. **Section 7.4, flow 4, last sentence.**
+     - Current: "A flag moves from open to reviewed or dismissed, and to expired once its lot passes its expiration date."
+     - New: "A flag moves from open to reviewed or dismissed, and to expired once its lot passes its expiration date. A decision applies to the lot, so it carries over to later runs. A dismissed flag stays dismissed even if its projection rises; the dashboard shows the change so the manager can reopen it."
+
+  2. **Section 7.3, information structures, the "review" row.**
+     - Current: `| review | flag, reviewer, decision, reason, action taken, time |`
+     - New: `| review | lot, flag, reviewer, decision (reviewed, dismissed, or reopened), reason, projected unsold at the time, time |`
+
+  3. **Section 7.3, information structures, new row directly after the "review" row.**
+     - New: `| flag_action | lot, flag, kind (order reduced, rotation tightened, stock moved, or other), detail, recorded by, time |`
+
+  4. **Section 2.10, new bullet directly after the "Interpreter accuracy is measured only on synthetic notes" bullet.**
+     - New: "- **Records cannot be corrected in the prototype.** Flow 4 describes storing a correction beside the original record; the prototype does not build it. A lot with no expiration date stays in the exception queue until the data is fixed at the source, and the manager can only mark the exception resolved, with a note."
+
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | A review decision applies to the lot and carries over between runs; the action taken is its own record; record corrections are not built | A status kept on a daily flag row would reset every day; a correction flow has no evidence item and touches heavily tested code. | 7.3 (review, flag_action), 7.4 (flow 4), 2.10, NFR-9, FR-9. |
