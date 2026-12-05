@@ -62,7 +62,7 @@ The remaining commands in this file use the Windows form of the path, `.venv\Scr
 
 ## Quick demo
 
-The fastest way to see the prototype is the demo setup, which does in one step what the manual commands further down do separately. It generates synthetic data, loads it, reads the notes with the mock interpreter, runs the forecast and risk engine once for each day of the last four weeks (so the Reports tab has completed weeks to calibrate and there is a previous run to compare against), and creates two accounts. It takes about two minutes, almost all of it in those daily runs; `--history-weeks 0` builds in about 25 seconds with an empty Reports tab, and `--launch` starts the dashboard when it finishes.
+The fastest way to see the prototype is the demo setup, which does in one step what the manual commands further down do separately. It generates synthetic data, loads it, reads the notes with the mock interpreter, runs the forecast and risk engine once for each day of the last four weeks (so the Reports tab has completed weeks to calibrate and there is a previous run to compare against), and creates two accounts. It holds back the last day of files (sales, deliveries, discards and notes dated 2026-11-15 or later) in `data/generated/demo/next_day`, so the demo opens on data as of 2026-11-15 and the first step below is a real daily run. It takes about two minutes, almost all of it in those daily runs; `--history-weeks 0` builds in about 25 seconds with an empty Reports tab, and `--launch` starts the dashboard when it finishes.
 
 ```
 .venv\Scripts\python.exe -m scripts.demo_setup --launch
@@ -70,15 +70,23 @@ The fastest way to see the prototype is the demo setup, which does in one step w
 
 Then sign in at http://localhost:8501 with `demo-manager` and `demo-password`, a manager who can do everything, or `demo-staff` and `demo-password`, who can read but not change anything. These accounts exist only in the demo database (`data/demo.db`), which the command rebuilds each time. It will not replace a database whose name does not contain "demo" unless `--force` is given, so it cannot overwrite real work by accident.
 
-A short path through the dashboard shows most of what it does:
+**First, a successful daily run.** The dashboard never runs the daily command itself; it reads the same database the command writes to. With the dashboard open, run the daily command in a second terminal in the repository folder, on the held-back day:
+
+```
+.venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo/next_day
+```
+
+It prints each stage: the files load, the day's note is read, the forecast and risk engine run, and the week that just ended is calibrated, ending in "Pipeline run …: ok". Click anything on the dashboard (it does not update on its own): the large date moves from Sun 2026-11-15 to Mon 2026-11-16, the Change column compares the two days, and a note about a playoff game is now waiting on Notes and events.
+
+A short path through the dashboard then shows most of what it does:
 
 - **Overview** is the landing page. It lists every lot with stock, soonest expiration first, with what is on hand, what is projected to sell, what is projected to be left over at expiry (with a likely range), how that changed since the previous run, and either "Flagged" or the reason a lot has no projection. A lot that is not flagged names its own threshold, because the threshold is the larger of one selling unit and 10% of what the lot received, so the same leftover can be fine for one lot and flagged for another.
 - **Flags** shows only the lots at risk, ranked, with a one-line reason and the events or holidays that move the forecast, which appear once an event has been confirmed (see the next item). Choosing a flag opens its basis: the lot record, the day-by-day forecast with its interval, the context that was used, and the stock-allocation assumption. As the manager, mark it reviewed, dismiss it with a reason, or record an action you took outside the system. Nothing here places an order.
-- **Notes and events** opens on a calendar. Each day with a confirmed event is marked with a green dot, a day with an event waiting for a decision with a yellow one, and holidays with a star; the last day of data is in brackets. Click a day to see what is on it, or click a later day as well to select a range, and the note form beside the calendar then asks what is happening on those days without making you type the date (the date is added to the note for you). The demo has a note waiting from the last day of data, and the label "Mock interpreter" is visible because no API key is set. Confirm the waiting event (the Confirm button is green and Reject red, matching the calendar's dots), then press Refresh forecasts at the top of the page (it asks for confirmation first). In the default demo, two flags clear, the page lists them under "Cleared since the last run" with the event named as the reason, and the affected lots show chips such as "Home game +27%", the model's estimate of how much that event lifts demand.
+- **Notes and events** opens on a calendar. Each day with a confirmed event is marked with a green dot, a day with an event waiting for a decision with a yellow one, and holidays with a star; the last day of data is in brackets. Click a day to see what is on it, or click a later day as well to select a range, and the note form beside the calendar then asks what is happening on those days without making you type the date (the date is added to the note for you). After the daily run above, a note from the last day of data is waiting there, and the label "Mock interpreter" is visible because no API key is set. Confirm the waiting event (the Confirm button is green and Reject red, matching the calendar's dots), then press Refresh forecasts at the top of the page (it asks for confirmation first). In the default demo, two flags clear, the page lists them under "Cleared since the last run" with the event named as the reason, and the affected lots show chips such as "Home game +27%", the model's estimate of how much that event lifts demand.
 - **Reports** compares, for each completed week and item, what the system projected would be left of the lots that expired that week (as shown three days before each expired) with what was actually scanned as discarded, and lists items that discarded more than their weekly threshold three weeks running, with the scans behind each. The comparison is at item level only, because a discard scan records no lot.
 - **Action log** shows the review and action just recorded, and signing in as `demo-staff` shows the same screens with no controls.
 
-**Seeing a failed daily run.** The dashboard never runs the daily command itself; it reads the same database the command writes to. To see what the manager sees when a day goes wrong, keep the dashboard from the demo open and, in a second terminal in the repository folder, run the daily command against the demo database. Each of these is safe to run on the demo:
+**Seeing a failed daily run.** To see what the manager sees when a day goes wrong, run the daily command against the demo database again in the second terminal. Each of these is safe to run on the demo:
 
 ```
 .venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo --simulate-failure ingest
@@ -87,7 +95,7 @@ A short path through the dashboard shows most of what it does:
 ```
 
 - The first forces the ingest stage to fail, as a test aid that changes no data.
-- The second loads the demo's files again, which are already in the database, so the run stops with "no new sales data". This is what happens on a day the files never arrive.
+- The second loads the demo's history files again, which are already in the database, so the run stops with "no new sales data", as it would on a day the files never arrive. Running the `next_day` command a second time does the same.
 - The third points at a folder that does not exist, so the sales file is missing, a real failure rather than a simulated one.
 
 Each command prints its stages and the result. Then click anything on the dashboard (it does not update on its own): a red banner above the tabs says the results are not current, which stage failed and why, and how old the results shown are, and the large date reads "Last good data". As the manager, press Refresh forecasts to clear it, since a successful run makes the page current again. Note the `--db data/demo.db`: without it the command uses `data/deli.db`, a different database from the one the demo dashboard shows.
