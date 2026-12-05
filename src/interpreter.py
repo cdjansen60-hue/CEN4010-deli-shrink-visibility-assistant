@@ -67,6 +67,13 @@ EVENT_RULES = (
 )
 
 
+def mock_keywords():
+    """{event type: the words the mock looks for}, read from EVENT_RULES so the dashboard's
+    examples can never drift from what the mock actually matches."""
+    return {kind: pattern[pattern.index("(") + 1:pattern.rindex(")")].split("|")
+            for kind, _, _, pattern in EVENT_RULES}
+
+
 def _no_event(reason):
     return dict(event_type=NO_EVENT, start_date=None, end_date=None, direction=None,
                 magnitude=None, rationale=reason)

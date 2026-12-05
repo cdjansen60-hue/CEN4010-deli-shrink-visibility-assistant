@@ -12,12 +12,13 @@ import datetime as dt
 import html
 import os
 
+import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
 from src import access, review, views
 from src.db import connect, initialize
-from src.interpreter import make_interpreter
+from src.interpreter import make_interpreter, mock_keywords
 from src.notes import DIRECTIONS, EDITABLE_FIELDS, EVENT_TYPES, MAGNITUDES
 from src.pipeline_config import load_config
 
@@ -96,7 +97,7 @@ def render_account_bar(connection, access_config, config, user, is_manager):
     if confirming:
         st.warning(REFRESH_WARNING)
         yes, no, _ = st.columns([1, 1, 6])
-        if yes.button("Refresh now"):
+        if yes.button("Refresh now", key="refresh-now"):
             st.session_state["confirm_refresh"] = False
             with st.spinner("Refreshing the forecasts..."):
                 result = attempt(lambda: review.refresh(connection, access_config, user, config))
@@ -104,7 +105,7 @@ def render_account_bar(connection, access_config, config, user, is_manager):
                 flash(f"Refreshed: run {result.run_id}, {len(result.flags)} flags, "
                       f"{result.forecast_source} forecast.")
             st.rerun()
-        if no.button("Cancel"):
+        if no.button("Cancel", key="refresh-cancel"):
             st.session_state["confirm_refresh"] = False
             st.rerun()
 
@@ -249,7 +250,7 @@ def render_flags(connection, access_config, user, is_manager, compare):
         st.write(f"**{len(flags.rows)} flags**, soonest expiration first.")
         st.caption(LEGEND)
     if flags.rows:
-        st.dataframe(flag_table(flags.rows), hide_index=True, width="stretch",
+        st.dataframe(styled_flags(flag_table(flags.rows)), hide_index=True, width="stretch",
                      column_config=FLAG_COLUMNS, height=table_height(len(flags.rows)))
     else:
         st.write("No flags match.")
@@ -265,10 +266,28 @@ def render_flags(connection, access_config, user, is_manager, compare):
                            flags.header)
 
 
+OPEN_ROW_COLOR = "#fff3c4"         # a pale yellow: open flags still need a manager's review
+
+
+def styled_flags(table):
+    """The flag table with open flags' rows tinted yellow, the calendar's "waiting" color."""
+    frame = pd.DataFrame(table)
+    return frame.style.apply(
+        lambda row: [f"background-color: {OPEN_ROW_COLOR}" if row["Status"] == "open" else ""]
+        * len(row), axis=1)
+
+
+def reason_box(reason):
+    """The flag's reason, set apart from the text around it."""
+    st.markdown(f"<div style='font-size:1.15rem;font-weight:600;background:{OPEN_ROW_COLOR};"
+                f"border-left:6px solid {YELLOW};padding:8px 14px;margin:4px 0 10px;"
+                f"border-radius:4px'>{html.escape(reason)}</div>", unsafe_allow_html=True)
+
+
 def render_flag_detail(connection, access_config, user, is_manager, row, compare, header):
     basis = views.flag_basis(connection, row.flag_id, compare)
     st.subheader(f"{row.item_description}, lot {row.line_id}")
-    st.write(row.reason)
+    reason_box(row.reason)
     status = f"**Status: {row.status}**"
     if row.status_by:
         status += f" (by {row.status_by}, {row.status_at[:16].replace('T', ' ')} UTC)"
@@ -374,6 +393,10 @@ BUTTON_CSS = f"""
 [class*="st-key-event-confirm-"] button:hover {{ background: #27863f; border-color: #27863f; color: #fff; }}
 [class*="st-key-event-reject-"] button {{ background: {RED}; border-color: {RED}; color: #fff; }}
 [class*="st-key-event-reject-"] button:hover {{ background: #a93226; border-color: #a93226; color: #fff; }}
+.st-key-refresh-now button {{ background: {GREEN}; border-color: {GREEN}; color: #fff; }}
+.st-key-refresh-now button:hover {{ background: #27863f; border-color: #27863f; color: #fff; }}
+.st-key-refresh-cancel button {{ background: {RED}; border-color: {RED}; color: #fff; }}
+.st-key-refresh-cancel button:hover {{ background: #a93226; border-color: #a93226; color: #fff; }}
 </style>
 """
 CALENDAR_LEGEND = (f"{CONFIRMED_MARK} a confirmed event, {WAITING_MARK} an event waiting for a "
@@ -442,7 +465,7 @@ def render_calendar(connection, access_config, config, user, is_manager, interpr
         if following.button("\u25B6", key="cal-next", help="The next month"):
             shift_month(1)
             st.rerun()
-        if jump.button("Go to the data's today", key="cal-today"):
+        if jump.button("Go to latest date with data", key="cal-today"):
             st.session_state["cal_month"] = (today.year, today.month)
             st.session_state["cal_start"], st.session_state["cal_end"] = today, None
             st.rerun()
@@ -526,10 +549,22 @@ def render_note_form(connection, access_config, config, user, is_manager, interp
                 st.rerun()
 
 
+MOCK_KIND_NAMES = {"severe_weather": "severe weather", "promotion": "promotion",
+                   "festival": "festival", "home_game": "home game"}
+
+
+def mock_keyword_text():
+    return "; ".join(f"{MOCK_KIND_NAMES.get(kind, kind)}: {', '.join(words)}"
+                     for kind, words in mock_keywords().items())
+
+
 def render_notes(connection, access_config, config, user, is_manager, interpreter):
     if interpreter.version.startswith("mock"):
         st.warning("Mock interpreter: no ANTHROPIC_API_KEY is set, so notes are read by a "
-                   "rule-based stand-in, not a language model.")
+                   "rule-based stand-in, not a language model. It recognizes only these words, "
+                   "as whole words: " + mock_keyword_text() + ". A note also needs a day: pick "
+                   "one on the calendar, or write a weekday, \"today\", \"tomorrow\" or \"this "
+                   "weekend\". Words like \"might\" or \"not sure\" make it not an event.")
     else:
         st.caption(f"Notes are read by {interpreter.label()}. Only the note text and the data's "
                    "date are sent.")

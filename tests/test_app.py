@@ -582,6 +582,80 @@ def test_event_text_from_a_note_is_escaped_so_it_cannot_inject_markup(world):
     assert "<b>bold</b>" not in boxes[0] and "&amp;" in boxes[0]
 
 
+# ------------------------------------------------------------------ flag highlights, refresh colors, mock help
+def tinted_rows(page):
+    """Row numbers of the flag table whose cells are tinted the open-flag yellow."""
+    frame = next(d for d in page.dataframe if "Priority" in d.value.columns)
+    styles = frame.proto.arrow_data.styler.styles
+    rows = set()
+    for rule in styles.split("}"):
+        if "#fff3c4" in rule:
+            rows |= {int(cell.split("_row")[1].split("_")[0]) for cell in rule.split("{")[0].split(",")}
+    return rows
+
+
+def test_open_flags_are_tinted_yellow_and_reviewed_ones_are_not(world):
+    page = start(world, "maria")
+    assert tinted_rows(page) == {0, 1}                                    # both flags start open
+    button(page, "Mark reviewed").click()                                 # the first flag, T1
+    page.run()
+    frame = table(page)
+    assert list(frame["Status"]) == ["reviewed", "open"]
+    assert tinted_rows(page) == {1}
+
+
+def test_the_open_flag_tint_follows_the_status_column_not_the_position(world):
+    page = start(world, "maria")
+    flag_id = one(world, "SELECT id FROM flag WHERE line_id = 'S1' AND run_id = 1")[0]
+    from src.review import review_flag
+    from src.access import authenticate as sign_in
+    review_flag(world, ACCESS, sign_in(world, ACCESS, "maria", PASSWORD), flag_id, "dismissed", "x")
+    world.commit()
+    page.run()
+    assert list(table(page)["Status"]) == ["open", "dismissed"] and tinted_rows(page) == {0}
+
+
+def test_the_open_flags_reason_is_set_apart_in_a_highlighted_box(world):
+    page = start(world, "maria")
+    boxes = [v for v in raw_markdown(page) if "font-size:1.15rem" in v]
+    assert len(boxes) == 1 and "background:#fff3c4" in boxes[0] and "border-left:6px solid" in boxes[0]
+    assert readable(boxes[0]) == table(page)["Reason"][0]                 # the flag that is open by default
+
+
+def test_the_refresh_confirmation_buttons_are_green_and_red(world):
+    page = start(world, "maria")
+    css = next(v for v in raw_markdown(page) if v.lstrip().startswith("<style>"))
+    assert f".st-key-refresh-now button {{ background: {GREEN}" in css
+    assert f".st-key-refresh-cancel button {{ background: {RED}" in css
+    button(page, "Refresh forecasts").click()
+    page.run()
+    assert page.button(key="refresh-now").label == "Refresh now"
+    assert page.button(key="refresh-cancel").label == "Cancel"
+
+
+def test_the_mock_warning_lists_the_words_the_mock_recognizes(world):
+    from src.interpreter import mock_keywords
+    page = start(world, "maria")
+    warning = next(w.value for w in page.warning if w.value.startswith("Mock interpreter"))
+    for words in mock_keywords().values():
+        assert all(word in warning for word in words)
+    assert "severe weather: storm, ice" in warning and "home game: game, playoff" in warning
+    assert "pick one on the calendar" in warning and '"not sure"' in warning
+
+
+def test_mock_keywords_are_read_from_the_mocks_own_rules():
+    import re as regex
+    from src.interpreter import EVENT_RULES, mock_keywords
+    words = mock_keywords()
+    assert list(words) == [kind for kind, *_ in EVENT_RULES]
+    for kind, _, _, pattern in EVENT_RULES:
+        assert all(regex.search(pattern, word) for word in words[kind])      # each word really matches
+
+
+def test_the_calendar_button_reads_go_to_latest_date_with_data(world):
+    assert start(world, "maria").button(key="cal-today").label == "Go to latest date with data"
+
+
 # ------------------------------------------------------------------ exceptions and the log
 def test_the_exceptions_tab_lists_the_queue_and_a_manager_can_resolve_one(world):
     page = start(world, "maria")
