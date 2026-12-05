@@ -243,3 +243,26 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
   | Change | Reason | Effect on the design |
   |---|---|---|
   | A review decision applies to the lot and carries over between runs; the action taken is its own record; record corrections are not built | A status kept on a daily flag row would reset every day; a correction flow has no evidence item and touches heavily tested code. | 7.3 (review, flag_action), 7.4 (flow 4), 2.10, NFR-9, FR-9. |
+
+## R14. The dashboard opens on an overview of every lot
+
+- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Why:** Caleb asked for a landing page with a table of all items with their expiration and projections, with flags kept on the Flags tab. Until now only flagged lots had a stored projection. A run now stores a row for every lot it looks at (`lot_projection`): the estimated stock, the projected unsold and its range, the flag threshold for that lot, and a status saying why a lot has no projection (it expires after the forecast horizon, it has no expiration date, there is too little sales history, or missing sales days suppressed its flag). The overview shows what is on hand, what is projected to sell (on hand less what is projected to be left), and what is projected to be left at expiry, so a manager does not do the subtraction; flags are still decided on the unsold quantity (FR-5). An unflagged lot's status names its own threshold, because the threshold is the larger of one selling unit and 10% of the lot received and so differs from lot to lot. Column headings now say "projected" or "est." with one line of legend naming tier 2, so FR-8's labeling is kept in plainer words; say so if you would rather the headings read "tier 2".
+- **Where and what (three edits and an Appendix B row):**
+
+  1. **Section 7.3, information structures, new row directly after the "forecast_effect" row.**
+     - New: `| lot_projection | run, lot, expiration date, estimated stock, projected unsold (low, point, high), flag threshold, status (projected, suppressed, beyond the forecast horizon, no expiration date, or too little history), flagged |`
+
+  2. **Section 7.3, the C7 row of the component table.**
+     - Current: `| C7 Review Dashboard | Show flags and their basis; take notes, confirmations, reviews, and actions | Flags, candidates, exceptions, reports | Notes, confirmations, review records | C2 (I5), C8 |`
+     - New: `| C7 Review Dashboard | Show every lot with stock and its projection, and flags and their basis; take notes, confirmations, reviews, and actions | Lot projections, flags, candidates, exceptions, reports | Notes, confirmations, review records | C2 (I5), C8 |`
+
+  3. **Section 7.3, interface table, the I5 row, first sentence.**
+     - Current: "Read flags, candidates, exceptions, and reports."
+     - New: "Read lot projections, flags, candidates, exceptions, and reports."
+
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | The dashboard opens on an overview of every lot with its projection; a run stores a projection for every lot, not only flagged ones | A manager deciding on orders needs to see all lots with stock, what will sell and what will be left, not only the flagged ones. | 7.3 (lot_projection, C7, I5), FR-5, FR-6, FR-8. Flags are unchanged. |

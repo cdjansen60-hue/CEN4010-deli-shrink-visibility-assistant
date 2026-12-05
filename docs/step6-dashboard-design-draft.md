@@ -135,3 +135,12 @@ Written 2026-12-05 after the build, so the draft and the code can be compared.
 - **Access settings** (store and department) are in `data/access_config.yaml`, a separate file for C8, not in `pipeline_config.yaml`.
 - **Effects of the day before an event** are their own rows (`event_before`), and each holiday day has its own row, because the model learns the day before and after a holiday as separate categories.
 - **`README.md`** was not touched; it is empty and is a final deliverable. The commands are in `CLAUDE.md`.
+
+## 7. Changed after Caleb's first look (2026-12-05)
+
+- **Reason column cut off.** The reason repeated the item, lot and days, which have their own columns, so it was too long. It is now one sentence about the quantity ("About 15 ct of the 31 ct on hand is projected to be left at expiry (range 12 to 18 ct).") and the table has explicit column widths with Reason wide.
+- **Tier wording.** "Tier 1" and "tier 2" come from the design report (FR-8, NFR-6, K3): a recorded fact must never look like an estimate. Column headings now say "projected" or "est." and one legend line names tier 2; the detail views keep "projected (tier 2)" and "recorded (tier 1)". The data model still carries the tier on every number.
+- **Rank** is now called Priority, with a tooltip: 1 is the lot that expires soonest; lots expiring the same day go in order of how much is projected to go unsold (FR-6).
+- **Counts** (units `ct`, `each` and similar) show as whole numbers, halves rounding up; weights keep one decimal.
+- **Landing page.** The first tab, Overview, lists every lot with stock. This needed a stored projection for every lot (`lot_projection`), not only flagged ones. It shows both what will sell and what will be left, because the projected unsold quantity is what flags and the threshold are decided on, and what will sell is the number a manager orders against; the two always add up to what is on hand. The run header and the comparison choice moved above the tabs.
+- **Flag threshold.** An unflagged lot's status names its threshold ("OK: under its flag threshold of 4.9 lb"), because the threshold is the larger of one selling unit and 10% of the lot received, so 4 lb can be fine for one lot and flagged for another.
