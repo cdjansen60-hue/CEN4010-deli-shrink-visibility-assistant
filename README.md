@@ -78,6 +78,20 @@ A short path through the dashboard shows most of what it does:
 - **Reports** compares, for each completed week and item, what the system projected would be left of the lots that expired that week (as shown three days before each expired) with what was actually scanned as discarded, and lists items that discarded more than their weekly threshold three weeks running, with the scans behind each. The comparison is at item level only, because a discard scan records no lot.
 - **Action log** shows the review and action just recorded, and signing in as `demo-staff` shows the same screens with no controls.
 
+**Seeing a failed daily run.** The dashboard never runs the daily command itself; it reads the same database the command writes to. To see what the manager sees when a day goes wrong, keep the dashboard from the demo open and, in a second terminal in the repository folder, run the daily command against the demo database. Each of these is safe to run on the demo:
+
+```
+.venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo --simulate-failure ingest
+.venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo
+.venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/incoming
+```
+
+- The first forces the ingest stage to fail, as a test aid that changes no data.
+- The second loads the demo's files again, which are already in the database, so the run stops with "no new sales data". This is what happens on a day the files never arrive.
+- The third points at a folder that does not exist, so the sales file is missing, a real failure rather than a simulated one.
+
+Each command prints its stages and the result. Then click anything on the dashboard (it does not update on its own): a red banner above the tabs says the results are not current, which stage failed and why, and how old the results shown are, and the large date reads "Last good data". As the manager, press Refresh forecasts to clear it, since a successful run makes the page current again. Note the `--db data/demo.db`: without it the command uses `data/deli.db`, a different database from the one the demo dashboard shows.
+
 ## Running it step by step
 
 The demo setup is a convenience, and the same result can be reached with the individual commands, which also show where each component starts and ends:
@@ -95,19 +109,13 @@ The `--confirm-synthetic` flag confirms every event proposed from the generated 
 
 ## The daily command
 
-In use, one command runs the whole day: it loads the day's files, reads any new notes, forecasts and runs the risk engine, and updates the weekly calibration, logging each stage with its status and time.
+In use, one command runs the whole day: it loads the day's files, reads any new notes, forecasts and runs the risk engine, and updates the weekly calibration, logging each stage with its status and time. In a real deployment the deli's files would be copied into a folder every day, `data/incoming` in the example below; that folder is not part of the repository, so for a try on generated data use the demo commands above instead.
 
 ```
 .venv\Scripts\python.exe -m src.pipeline --feeds data/incoming --db data/deli.db
 ```
 
-A missing or rejected sales file, or a day with no new sales, stops the run, since the data date cannot move forward. A failed forecast writes nothing, so the last good results stay. A failed note interpretation does not stop the forecast, and a failed weekly calibration leaves the day's flags current. Whenever the latest run failed or found no new data, the dashboard shows a red banner above the tabs naming the stage, the reason, and the run whose results are shown with how old they are, and the large date changes to "Last good data". The next successful run removes it. To see this on the demo without breaking a file, force a stage to fail (a test aid that changes no data):
-
-```
-.venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo --simulate-failure ingest
-```
-
-Running the demo setup again rebuilds the database and clears the banner. The prototype does not install a scheduler: run the command once a day after the files arrive, with Windows Task Scheduler (a daily task running the command above from the repository folder) or with cron elsewhere.
+A missing or rejected sales file, or a day with no new sales, stops the run, since the data date cannot move forward. A failed forecast writes nothing, so the last good results stay. A failed note interpretation does not stop the forecast, and a failed weekly calibration leaves the day's flags current. Whenever the latest run failed or found no new data, the dashboard shows a red banner above the tabs naming the stage, the reason, and the run whose results are shown with how old they are, and the large date changes to "Last good data". The next successful run, or a manager's Refresh, removes it ("Seeing a failed daily run" in the demo section shows this step by step). The prototype does not install a scheduler: run the command once a day after the files arrive, with Windows Task Scheduler (a daily task running the command above from the repository folder) or with cron elsewhere.
 
 A daily run over 500 generated items took 57 seconds on my laptop (3 seconds to load the files, 53 to forecast and run the risk engine including the weekly backtest), against the report's limit of 30 minutes. To measure it yourself: `.venv\Scripts\python.exe -m scripts.time_pipeline --items 500`.
 
