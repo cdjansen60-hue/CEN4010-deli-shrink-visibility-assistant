@@ -84,5 +84,15 @@ Submit the following individual-project deliverables.
 - Present the problem, stakeholder value, implemented solution, architecture, validation results, AI assistance, limitations, and next steps.
 - Include links or evidence that allow a reviewer to inspect the report, repository, prototype, and demonstration.
 
+Note:
+- Follow the format proposed above; misalignment with the format may impact grading or void the final project altogether.
+- READ what AI generated; don't expect the grader to read what you have not read yourself.
+- No Slide Presentations; these will be considered invalid and void the Final Project. 
+- No AI slop / AI blob / AI dump; these will be considered invalid and void the Final Project. 
+- HUMAN-consumable content; humans tend to form an opinion about the content in the first 5-7 seconds of exposure; make the diagrams early in the content, well presented, and easy to consume; make the tables weel defined and easy to consume
+- The grading process will take place mostly on PDF Report + Github
+- Use AI as an assistant and co-worker; you lead the AI, not the AI leads the work.
+- Video recordings are for your organization benefit; don't expect the graders will watch all the videos and base their grading process on it
+
 ---
 *Converted to Markdown from the original PDF (`CEN4010 - Final Project.pdf`) uploaded by Caleb. The PDF header lines "CEN4010 - Guide to Canonical Architectures" and "CEN4010 - Grading Criteria" are hyperlinks to Google Docs; they are linked above to the local Markdown copies.*
