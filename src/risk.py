@@ -74,6 +74,22 @@ class Flag:
 
 
 @dataclass
+class LotRow:
+    """What a run could say about one lot (for the dashboard's overview of every lot)."""
+    item_id: str
+    line_id: str
+    expiration_date: dt.date | None
+    days_to_expiration: int | None
+    estimated_stock: float
+    status: str                       # projected, suppressed, beyond_horizon, no_expiration, no_forecast
+    projected_unsold: float | None = None
+    projected_unsold_low: float | None = None
+    projected_unsold_high: float | None = None
+    flagged: bool = False
+    forecast_source: str = BASELINE
+
+
+@dataclass
 class ModelForecast:
     """One item's model forecast: {date: (10th, 50th, 90th percentile demand)}."""
     quantiles: dict
@@ -148,7 +164,7 @@ def flag_threshold(received_qty, config):
     return max(config.flag_min_units, config.flag_fraction * received_qty)
 
 
-def flag_item(item_id, item_stock, baseline, as_of, config, forecast=None):
+def flag_item(item_id, item_stock, baseline, as_of, config, forecast=None, collect=None):
     """Flag one item's lots. Returns (flags, forecast_days, skipped), where forecast_days is
     the (date, 50th percentile or baseline demand) pairs looked at and skipped is a list of
     (line_id, reason).
@@ -156,17 +172,39 @@ def flag_item(item_id, item_stock, baseline, as_of, config, forecast=None):
     baseline gates the item (its data checks) and supplies the demand unless a ModelForecast
     is given; with one, the flag decision uses its 50th percentile and each flag gets a low
     (from the 90th percentile demand) and a high (from the 10th).
+
+    If `collect` is a list, a LotRow is appended for every open lot, flagged or not.
     """
     open_lots = item_stock.open_lots(as_of)
+
+    def days_left(lot):
+        return (lot.expiration_date - as_of).days if lot.expiration_date else None
+
+    def unprojected(lot, status):
+        if collect is not None:
+            collect.append(LotRow(item_id, lot.line_id, lot.expiration_date, days_left(lot),
+                                  lot.remaining, status))
+
     if baseline.status != "ok":
+        for lot in open_lots:
+            unprojected(lot, "no_forecast")
         return [], [], [(lot.line_id, "no_forecast") for lot in open_lots]
     demand_on = forecast.p50_on if forecast else baseline.demand_on
     projections, forecast_days, beyond_horizon = project_lots(
         open_lots, demand_on, as_of, config.horizon_cap_days)
     skipped = [(lot.line_id, "no_expiration") for lot in open_lots if lot.expiration_date is None]
     skipped += [(lot.line_id, "beyond_horizon") for lot in beyond_horizon]
+    for lot in open_lots:
+        if lot.expiration_date is None:
+            unprojected(lot, "no_expiration")
+    for lot in beyond_horizon:
+        unprojected(lot, "beyond_horizon")
     if baseline.suppress_flags:
         skipped += [(projection.line_id, "flags_suppressed") for projection in projections]
+        if collect is not None:
+            collect += [LotRow(item_id, p.line_id, as_of + dt.timedelta(days=p.days_to_expiration),
+                               p.days_to_expiration, p.estimated_stock, "suppressed",
+                               p.projected_unsold, forecast_source=BASELINE) for p in projections]
         return [], forecast_days, skipped
 
     low, high, source, labels = {}, {}, BASELINE, list(baseline.labels)
@@ -181,7 +219,14 @@ def flag_item(item_id, item_stock, baseline, as_of, config, forecast=None):
     flags = []
     for projection in projections:
         threshold = flag_threshold(projection.received_qty, config)
-        if projection.projected_unsold >= threshold - EPSILON:
+        is_flag = projection.projected_unsold >= threshold - EPSILON
+        if collect is not None:
+            collect.append(LotRow(
+                item_id, projection.line_id, as_of + dt.timedelta(days=projection.days_to_expiration),
+                projection.days_to_expiration, projection.estimated_stock, "projected",
+                projection.projected_unsold, low.get(projection.line_id), high.get(projection.line_id),
+                is_flag, source))
+        if is_flag:
             flags.append(Flag(item_id, projection.line_id, projection.days_to_expiration,
                               projection.estimated_stock, projection.projected_unsold,
                               threshold, list(labels),
@@ -269,10 +314,11 @@ def run_risk(connection, config, as_of=None):
     choice = choose_forecast(connection, stock, as_of, config)
     forecasts = model_forecasts(choice, stock, as_of, config)
 
-    all_flags, forecast_rows, all_skipped = [], [], []
+    all_flags, forecast_rows, all_skipped, lot_rows = [], [], [], []
     for item_id in sorted(stock):
         flags, forecast_days, skipped = flag_item(item_id, stock[item_id], baselines[item_id],
-                                                  as_of, config, forecasts.get(item_id))
+                                                  as_of, config, forecasts.get(item_id),
+                                                  collect=lot_rows)
         all_flags += flags
         all_skipped += [(item_id, line_id, reason) for line_id, reason in skipped]
         model_item = forecasts.get(item_id)
@@ -310,6 +356,16 @@ def run_risk(connection, config, as_of=None):
               flag.projected_unsold_low, flag.projected_unsold, flag.projected_unsold_high,
               flag.projected_unsold_no_events, flag.threshold, flag.rank, flag.forecast_source,
               "; ".join(flag.labels), ALLOCATION_ASSUMPTION, flag.line_id) for flag in ranked])
+        connection.executemany(
+            "INSERT INTO lot_projection (run_id, line_id, item_id, expiration_date, "
+            "days_to_expiration, estimated_stock, projected_unsold, projected_unsold_low, "
+            "projected_unsold_high, status, flagged, forecast_source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(run_id, row.line_id, row.item_id,
+              row.expiration_date.isoformat() if row.expiration_date else None,
+              row.days_to_expiration, row.estimated_stock, row.projected_unsold,
+              row.projected_unsold_low, row.projected_unsold_high, row.status, int(row.flagged),
+              row.forecast_source) for row in lot_rows])
         connection.executemany(
             "INSERT INTO forecast_effect (run_id, kind, ref, label, start_date, end_date, "
             "effect_pct, items, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

@@ -169,6 +169,29 @@ CREATE TABLE IF NOT EXISTS backtest (
     reason              TEXT NOT NULL
 );
 
+-- One row per lot a run looked at, flagged or not, so the dashboard can show every lot with
+-- stock. status says what the run could say about it: 'projected' (a projection was made),
+-- 'suppressed' (projected, but the item's recent missing sales days suppress its flags),
+-- 'beyond_horizon' (expires after the forecast horizon, so not evaluated yet), 'no_expiration'
+-- (never flagged) or 'no_forecast' (too little history). Projections are tier 2; a lot that was
+-- not projected has only its estimated stock. Written by the same run as the flags.
+CREATE TABLE IF NOT EXISTS lot_projection (
+    run_id                INTEGER NOT NULL REFERENCES run (id),
+    line_id               TEXT NOT NULL REFERENCES lot (line_id),
+    item_id               TEXT NOT NULL REFERENCES item (item_id),
+    expiration_date       TEXT,
+    days_to_expiration    INTEGER,
+    estimated_stock       REAL NOT NULL,
+    projected_unsold      REAL,
+    projected_unsold_low  REAL,
+    projected_unsold_high REAL,
+    status                TEXT NOT NULL CHECK (status IN
+                          ('projected', 'suppressed', 'beyond_horizon', 'no_expiration', 'no_forecast')),
+    flagged               INTEGER NOT NULL DEFAULT 0 CHECK (flagged IN (0, 1)),
+    forecast_source       TEXT NOT NULL,
+    PRIMARY KEY (run_id, line_id)
+);
+
 -- How much each confirmed event and holiday inside a run's horizon moves the model's forecast
 -- (the median change across items, from asking the same model with and without it). A model
 -- estimate, tier 2. effect_pct is empty when the model learned nothing about it (see note). A
