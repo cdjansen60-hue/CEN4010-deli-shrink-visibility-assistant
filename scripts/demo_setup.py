@@ -13,8 +13,12 @@ generate the feeds, load them, have the mock interpreter read the notes, confirm
 (as "synthetic backfill", so the model has history to learn from), run the engine for each day
 of the last few weeks and then for the as-of day (so the page has a previous run to compare with
 and completed weeks to calibrate),
-and create a manager and a staff account. The note written on the as-of day is left waiting for
-a manager to confirm, so the confirmation step and the Refresh button can be tried.
+and create a manager and a staff account.
+
+The last day of generated files (everything dated on or after the last sales day) is held back in
+`data/generated/demo/next_day`, so the demo can show a successful daily run: running the daily
+command on that folder loads "today's files", moves the data date forward a day, brings in a note
+waiting for a manager's decision, and calibrates the week that just ended.
 
 It always uses the mock interpreter, so it never calls the Anthropic API or costs anything. It
 rebuilds only the demo database (a file whose name contains "demo"); any other path needs --force.
@@ -23,6 +27,8 @@ The accounts are for this demo database only.
 from __future__ import annotations
 
 import argparse
+import csv
+import shutil
 import datetime as dt
 import os
 import subprocess
@@ -41,6 +47,9 @@ from src.pipeline import run_pipeline
 ROOT = Path(__file__).resolve().parent.parent
 DEMO_DB = ROOT / "data" / "demo.db"
 DEMO_FEEDS = ROOT / "data" / "generated" / "demo"       # data/generated/ is gitignored
+NEXT_DAY = "next_day"              # the held-back last day, inside the demo's feeds folder
+DATE_COLUMN = {"receiving.csv": "delivery_date", "sales.csv": "sale_date",
+               "discards.csv": "discard_date", "notes.csv": "note_date"}
 DEMO_PASSWORD = "demo-password"
 DEMO_HISTORY_WEEKS = 4             # weeks of daily runs before the as-of date, for the calibration report
 DEMO_USERS = (("demo-manager", "Demo Manager", "manager"), ("demo-staff", "Demo Staff", "staff"))
@@ -81,8 +90,46 @@ def confirm_past_events(connection, as_of):
     return confirmed, len(rows) - confirmed
 
 
+def _valid_date(text):
+    try:
+        return dt.date.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def hold_back_last_day(feeds_dir):
+    """Move every row dated on or after the last sales day into feeds_dir/next_day (with a copy of
+    items.csv), so the daily command can load it later as the day's files. Returns the folder and
+    the first held-back date."""
+    feeds_dir = Path(feeds_dir)
+    with open(feeds_dir / "sales.csv", newline="", encoding="utf-8") as sales:
+        cutoff = max(day for day in (_valid_date(row["sale_date"]) for row in csv.DictReader(sales)) if day)
+    next_dir = feeds_dir / NEXT_DAY
+    if next_dir.exists():
+        shutil.rmtree(next_dir)
+    next_dir.mkdir(parents=True)
+    shutil.copy(feeds_dir / "items.csv", next_dir / "items.csv")
+    for name, column in DATE_COLUMN.items():
+        path = feeds_dir / name
+        if not path.exists():
+            continue
+        with open(path, newline="", encoding="utf-8") as source:
+            reader = csv.DictReader(source)
+            fields, rows = reader.fieldnames, list(reader)
+        later = [_valid_date(row[column]) is not None and _valid_date(row[column]) >= cutoff
+                 for row in rows]                  # a malformed date stays with the history
+        for target, keep in ((path, [r for r, late in zip(rows, later) if not late]),
+                             (next_dir / name, [r for r, late in zip(rows, later) if late])):
+            with open(target, "w", newline="", encoding="utf-8") as out:
+                writer = csv.DictWriter(out, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(keep)
+    return next_dir, cutoff
+
+
 def build_demo(db_path=DEMO_DB, feeds_dir=DEMO_FEEDS, n_items=40, weeks=26, seed=42,
-               previous_run=True, force=False, log=print, history_weeks=DEMO_HISTORY_WEEKS):
+               previous_run=True, force=False, log=print, history_weeks=DEMO_HISTORY_WEEKS,
+               hold_back_day=True):
     """Build the demo database and return a summary dict."""
     config = load_config()
     access_config = load_access_config()
@@ -90,7 +137,10 @@ def build_demo(db_path=DEMO_DB, feeds_dir=DEMO_FEEDS, n_items=40, weeks=26, seed
 
     log(f"1/5 Generating synthetic feeds ({n_items} items, {weeks} weeks, seed {seed})...")
     generate(feeds_dir, n_items=n_items, weeks=weeks, seed=seed)
-    log("2/5 Loading them into the database...")
+    next_dir = None
+    if hold_back_day:
+        next_dir, _ = hold_back_last_day(feeds_dir)
+    log("2/5 Loading them into the database" + (" (all but the last day)..." if next_dir else "..."))
     load_all(feeds_dir, db_path)
 
     connection = connect(db_path)
@@ -123,7 +173,8 @@ def build_demo(db_path=DEMO_DB, feeds_dir=DEMO_FEEDS, n_items=40, weeks=26, seed
         connection.close()
     return dict(db=Path(db_path), as_of=as_of, run_id=result.run_id, lots=lots,
                 flags=len(result.flags), forecast_source=result.forecast_source,
-                events_confirmed=confirmed, events_waiting=waiting, calibrated_weeks=calibrated)
+                events_confirmed=confirmed, events_waiting=waiting, calibrated_weeks=calibrated,
+                next_day=next_dir)
 
 
 def describe(summary):
@@ -133,8 +184,12 @@ def describe(summary):
         f"Demo ready: data as of {summary['as_of']}, {summary['lots']} lots with stock, "
         f"{summary['flags']} flagged ({summary['forecast_source']} forecast).",
         f"{summary['events_confirmed']} past events were confirmed as 'synthetic backfill'; "
-        f"{summary['events_waiting']} event note is waiting for a manager on the Notes and events tab.",
+        f"{summary['events_waiting']} event note(s) waiting for a manager on the Notes and events tab.",
         f"{summary['calibrated_weeks']} completed weeks are calibrated on the Reports tab.",
+        *([f"The last day's files are held back in {summary['next_day']}. To load them as today's files",
+           "(a successful daily run), in a second terminal:",
+           f"  python -m src.pipeline --db \"{db}\" --feeds \"{summary['next_day']}\""]
+          if summary.get("next_day") else []),
         "",
         "Sign in with (demo accounts, for this demo database only):",
         f"  manager  {DEMO_USERS[0][0]} / {DEMO_PASSWORD}   (can review, confirm events, refresh)",

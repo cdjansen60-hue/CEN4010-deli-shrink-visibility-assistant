@@ -7,7 +7,14 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from scripts import demo_setup
-from scripts.demo_setup import DEMO_PASSWORD, DemoError, build_demo, describe, prepare_db
+import csv
+
+from scripts.demo_setup import (DATE_COLUMN, DEMO_PASSWORD, DemoError, build_demo, describe,
+                                 hold_back_last_day, prepare_db)
+from src.generate_data import generate
+from src.interpreter import MockInterpreter
+from src.pipeline import run_pipeline
+from src.pipeline_config import load_config
 from src.access import AccessConfig, AccessDenied, authenticate
 from src.db import connect
 
@@ -36,14 +43,15 @@ def rows(db, sql, args=()):
 def test_the_summary_describes_a_populated_demo(built):
     db, summary = built
     assert summary["lots"] > 10 and summary["flags"] > 0 and summary["run_id"] == 2
-    assert summary["as_of"] == dt.date(2026, 11, 16) and summary["db"] == db
-    assert summary["events_confirmed"] >= 10 and summary["events_waiting"] == 1
+    assert summary["as_of"] == dt.date(2026, 11, 15) and summary["db"] == db       # the last day is held back
+    assert summary["events_confirmed"] >= 10 and summary["events_waiting"] == 0
+    assert summary["next_day"] == db.parent / "feeds" / "next_day" and (summary["next_day"] / "sales.csv").exists()
 
 
 def test_the_engine_ran_twice_the_day_apart_so_there_is_a_previous_run(built):
     db, summary = built
     runs = rows(db, "SELECT id, as_of FROM run ORDER BY id")
-    assert runs == [(1, "2026-11-15"), (2, "2026-11-16")]
+    assert runs == [(1, "2026-11-14"), (2, "2026-11-15")]
     assert rows(db, "SELECT COUNT(*) FROM lot_projection WHERE run_id = 1")[0][0] > 0
 
 
@@ -61,16 +69,95 @@ def test_the_manager_and_staff_accounts_sign_in_with_the_demo_password(built):
     assert len(rows(db, "SELECT username FROM app_user")) == 2
 
 
-def test_past_events_are_confirmed_as_backfill_and_the_as_of_days_note_waits_for_a_person(built):
+def test_past_events_are_confirmed_as_backfill_and_nothing_waits_before_the_last_day_arrives(built):
     db, _ = built
-    waiting = rows(db, "SELECT note.note_id, note.note_date, note.note_text, event_candidate.status, "
-                       "event_candidate.decided_by FROM event_candidate JOIN note USING (note_id) "
-                       "WHERE event_candidate.status = 'proposed'")
-    assert [(w[1], w[3], w[4]) for w in waiting] == [("2026-11-16", "proposed", None)]
-    assert "playoff" in waiting[0][2]
-    decided = rows(db, "SELECT DISTINCT decided_by FROM event_candidate WHERE status != 'proposed'")
+    assert rows(db, "SELECT COUNT(*) FROM event_candidate WHERE status = 'proposed'")[0][0] == 0
+    decided = rows(db, "SELECT DISTINCT decided_by FROM event_candidate")
     assert decided == [("synthetic backfill",)]
-    assert rows(db, "SELECT COUNT(*) FROM event_candidate WHERE status NOT IN ('proposed', 'confirmed')")[0][0] == 0
+
+
+# ------------------------------------------------------------------ the held-back day: a successful daily run
+@pytest.fixture
+def after_next_day(tmp_path):
+    db = tmp_path / "demo.db"
+    summary = build_demo(db, tmp_path / "feeds", log=lambda message: None, **SMALL)
+    connection = connect(db)
+    try:
+        outcome = run_pipeline(connection, load_config(), feeds_dir=summary["next_day"],
+                               interpreter=MockInterpreter())
+    finally:
+        connection.close()
+    return db, summary, outcome
+
+
+def test_the_held_back_files_hold_exactly_the_last_day_and_after(tmp_path):
+    generate(tmp_path / "feeds", n_items=12, weeks=26, seed=42)
+    before = {name: (tmp_path / "feeds" / name).read_text().count(chr(10)) for name in DATE_COLUMN}
+    next_dir, cutoff = hold_back_last_day(tmp_path / "feeds")
+    assert cutoff == dt.date(2026, 11, 15)
+    for name, column in DATE_COLUMN.items():
+        with open(tmp_path / "feeds" / name, newline="") as kept, open(next_dir / name, newline="") as held:
+            kept_rows, held_rows = list(csv.DictReader(kept)), list(csv.DictReader(held))
+        assert len(kept_rows) + len(held_rows) == before[name] - 1           # nothing lost or doubled
+        assert all(dt.date.fromisoformat(r[column]) >= cutoff for r in held_rows)
+        assert all(dt.date.fromisoformat(r[column]) < cutoff for r in kept_rows if _iso(r[column]))
+        assert all(_iso(r[column]) for r in held_rows)                    # defects stay with the history
+    assert (next_dir / "items.csv").read_text() == (tmp_path / "feeds" / "items.csv").read_text()
+
+
+def test_a_malformed_date_stays_with_the_history_and_does_not_set_the_cutoff(tmp_path):
+    feeds = tmp_path / "feeds"
+    feeds.mkdir()
+    (feeds / "items.csv").write_text("item_id,description,selling_unit
+ITM1,Turkey,lb
+")
+    (feeds / "sales.csv").write_text("item_id,sale_date,qty_sold
+ITM1,2026-11-14,1
+ITM1,2026-11-15,2
+"
+                                     "ITM1,2026-99-99,3
+")
+    next_dir, cutoff = hold_back_last_day(feeds)
+    assert cutoff == dt.date(2026, 11, 15)
+    assert (feeds / "sales.csv").read_text().splitlines()[1:] == ["ITM1,2026-11-14,1", "ITM1,2026-99-99,3"]
+    assert (next_dir / "sales.csv").read_text().splitlines()[1:] == ["ITM1,2026-11-15,2"]
+
+
+def _iso(text):
+    try:
+        dt.date.fromisoformat(text)
+        return True
+    except ValueError:
+        return False
+
+
+def test_a_successful_daily_run_loads_the_last_day_and_moves_the_page_forward(after_next_day):
+    db, summary, outcome = after_next_day
+    assert (outcome.status, outcome.failed_stage) == ("ok", None)
+    assert outcome.run.as_of == dt.date(2026, 11, 16)
+    assert rows(db, "SELECT MAX(sale_date) FROM sales_daily") == [("2026-11-15",)]
+    waiting = rows(db, "SELECT note.note_date, note.note_text, event_candidate.status, event_candidate.decided_by "
+                       "FROM event_candidate JOIN note USING (note_id) WHERE event_candidate.status = 'proposed'")
+    assert [(w[0], w[2], w[3]) for w in waiting] == [("2026-11-16", "proposed", None)] and "playoff" in waiting[0][1]
+    assert rows(db, "SELECT status FROM pipeline_stage WHERE pipeline_run_id = ? ORDER BY rowid",
+                (outcome.pipeline_run_id,)) == [("ok",)] * 4
+
+
+def test_loading_the_same_day_again_is_no_new_data(after_next_day):
+    db, summary, _ = after_next_day
+    connection = connect(db)
+    try:
+        again = run_pipeline(connection, load_config(), feeds_dir=summary["next_day"], interpreter=MockInterpreter())
+    finally:
+        connection.close()
+    assert again.status == "no_new_data"
+
+
+def test_a_build_without_hold_back_loads_everything(tmp_path):
+    summary = build_demo(tmp_path / "demo.db", tmp_path / "feeds", log=lambda message: None,
+                         hold_back_day=False, **SMALL)
+    assert summary["as_of"] == dt.date(2026, 11, 16) and summary["next_day"] is None
+    assert summary["events_waiting"] == 1 and "held back" not in describe(summary)
 
 
 def test_every_note_was_read_by_the_mock_interpreter_even_with_an_api_key_set(tmp_path, monkeypatch):
@@ -91,7 +178,8 @@ def test_the_instructions_name_the_accounts_and_how_to_start_the_page(built):
     text = describe(built[1])
     assert "demo-manager / demo-password" in text and "demo-staff / demo-password" in text
     assert "DELI_DB" in text and "streamlit run app.py" in text and "--launch" in text
-    assert "1 event note is waiting" in text and "synthetic backfill" in text
+    assert "0 event note(s) waiting" in text and "synthetic backfill" in text
+    assert "python -m src.pipeline --db" in text and "next_day" in text and "held back" in text
 
 
 # ------------------------------------------------------------------ rebuilding and safety
@@ -133,8 +221,9 @@ def test_the_default_paths_are_the_demo_files_and_are_ignored_by_git():
 
 
 # ------------------------------------------------------------------ the page on the demo
-def test_the_page_opens_on_the_demo_with_changes_and_an_event_waiting(built, monkeypatch):
-    db, _ = built
+def test_the_page_opens_on_the_demo_after_the_daily_run_with_changes_and_an_event_waiting(after_next_day,
+                                                                                         monkeypatch):
+    db, _, _ = after_next_day
     monkeypatch.setenv("DELI_DB", str(db))
     connection = connect(db)
     page = AppTest.from_file(APP, default_timeout=120)
@@ -145,14 +234,13 @@ def test_the_page_opens_on_the_demo_with_changes_and_an_event_waiting(built, mon
     overview = next(e.value for e in page.dataframe if "Will sell (projected)" in e.value.columns)
     assert len(overview) > 10 and (overview["Change"] != "").any()      # compared with the day before
     text = "\n".join(m.value for m in page.markdown)
-    assert "Compared with run 1" in text
+    assert "Compared with run 2" in text and "Data as of Mon 2026-11-16" in text
     assert any(b.label == "Confirm" for b in page.button)                # the waiting event
     assert any(w.value.startswith("Mock interpreter") for w in page.warning)
 
 
-def test_the_waiting_event_can_be_confirmed_and_refreshed_on_the_demo(tmp_path, monkeypatch):
-    db = tmp_path / "demo.db"
-    build_demo(db, tmp_path / "feeds", log=lambda message: None, **SMALL)
+def test_the_waiting_event_can_be_confirmed_and_refreshed_on_the_demo(after_next_day, monkeypatch):
+    db, _, _ = after_next_day
     monkeypatch.setenv("DELI_DB", str(db))
     connection = connect(db)
     page = AppTest.from_file(APP, default_timeout=120)
@@ -167,8 +255,8 @@ def test_the_waiting_event_can_be_confirmed_and_refreshed_on_the_demo(tmp_path, 
     page.run()
     next(b for b in page.button if b.label == "Refresh now").click()
     page.run()
-    assert rows(db, "SELECT COUNT(*) FROM run")[0][0] == 3
-    assert any(s.value.startswith("Refreshed: run 3") for s in page.success)
+    assert rows(db, "SELECT COUNT(*) FROM run")[0][0] == 4
+    assert any(s.value.startswith("Refreshed: run 4") for s in page.success)
 
 
 # ------------------------------------------------------------------ the command
@@ -216,11 +304,11 @@ def with_history(tmp_path_factory):
 def test_the_default_demo_runs_the_engine_daily_for_four_weeks_and_calibrates_them(with_history):
     db, summary = with_history
     days = [d for (d,) in rows(db, "SELECT as_of FROM run ORDER BY id")]
-    assert days[0] == "2026-10-18" and days[-1] == "2026-11-16" and len(days) == 30
+    assert days[0] == "2026-10-17" and days[-1] == "2026-11-15" and len(days) == 30
     assert days == sorted(days) and len(set(days)) == 30                      # one run a day, in order
     weeks = [w for (w,) in rows(db, "SELECT week_start FROM calibration_week ORDER BY 1")]
-    assert weeks == ["2026-10-19", "2026-10-26", "2026-11-02", "2026-11-09"]
-    assert summary["calibrated_weeks"] == 4 and "4 completed weeks are calibrated" in describe(summary)
+    assert weeks == ["2026-10-19", "2026-10-26", "2026-11-02"]       # 11-09 completes with the held-back day
+    assert summary["calibrated_weeks"] == 3 and "3 completed weeks are calibrated" in describe(summary)
 
 
 def test_the_calibrated_weeks_compare_real_projections_with_the_discard_log(with_history):
