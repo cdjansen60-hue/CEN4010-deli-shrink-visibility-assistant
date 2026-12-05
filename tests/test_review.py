@@ -466,16 +466,18 @@ def test_a_crashed_refreshs_old_lock_does_not_block_for_ever(store, manager):
 
 
 def test_a_failed_refresh_keeps_the_last_good_results_and_releases_the_lock(store, manager, monkeypatch):
-    def broken(connection, config):
+    def broken(connection, config, as_of=None):
         raise RuntimeError("model blew up")
-    monkeypatch.setattr(review, "run_risk", broken)
+    monkeypatch.setattr(review.pipeline, "run_risk", broken)
     runs_before = one(store, "SELECT COUNT(*) FROM run")[0]
     with pytest.raises(ReviewError, match="last good results"):
         refresh(store, ACCESS, manager, CONFIG)
     assert one(store, "SELECT COUNT(*) FROM run")[0] == runs_before
     assert one(store, "SELECT COUNT(*) FROM refresh_lock")[0] == 0
-    assert "failed: RuntimeError" in [row[0] for row in store.execute(
+    assert "failed at forecast_risk: RuntimeError: model blew up" in [row[0] for row in store.execute(
         "SELECT detail FROM audit_log WHERE action = 'refresh'")]
+    assert one(store, "SELECT origin, status, failed_stage FROM pipeline_run ORDER BY id DESC LIMIT 1") == (
+        "refresh", "failed", "forecast_risk")
 
 
 # ------------------------------------------------------------------ no connection to anything (E7)

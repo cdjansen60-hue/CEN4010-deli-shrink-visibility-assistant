@@ -36,7 +36,7 @@ from src.ingest import load_all
 from src.interpreter import MockInterpreter, interpret_pending
 from src.notes import SYNTHETIC_DECIDER, confirm
 from src.pipeline_config import load_config
-from src.risk import run_risk
+from src.pipeline import run_pipeline
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO_DB = ROOT / "data" / "demo.db"
@@ -104,9 +104,13 @@ def build_demo(db_path=DEMO_DB, feeds_dir=DEMO_FEEDS, n_items=40, weeks=26, seed
         history_days = 7 * history_weeks + 1 if history_weeks else (1 if previous_run else 0)
         log(f"4/5 Running the forecast and risk engine for {history_days + 1} days"
             + (" (this is the slow part, about two minutes)..." if history_weeks else "..."))
-        for back in range(history_days, 0, -1):
-            run_risk(connection, config, as_of=as_of - dt.timedelta(days=back))
-        result = run_risk(connection, config, as_of=as_of)
+        for back in range(history_days, -1, -1):           # each day through the pipeline, so the
+            outcome = run_pipeline(connection, config, as_of=as_of - dt.timedelta(days=back),
+                                   origin="demo")             # run log is filled in too
+            if outcome.status != "ok" or outcome.failed_stage:
+                raise DemoError(f"the run for {as_of - dt.timedelta(days=back)} failed at "
+                                f"{outcome.failed_stage}: {outcome.reason}")
+        result = outcome.run
         calibrated = connection.execute("SELECT COUNT(*) FROM calibration_week").fetchone()[0]
 
         log("5/5 Creating the demo accounts...")

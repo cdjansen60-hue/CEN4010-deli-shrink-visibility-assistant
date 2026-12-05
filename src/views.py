@@ -957,6 +957,61 @@ def calibration_report(connection):
     return CalibrationReport(tuple(weeks), tuple(patterns), lead)
 
 
+# ------------------------------------------------------------------ is the page current? (NFR-7, E9)
+STAGE_WORDS = {"ingest": "ingest", "interpret": "interpret notes", "forecast_risk": "forecast and risk",
+               "calibrate": "weekly calibration"}
+ORIGIN_WORDS = {"daily": "daily run", "refresh": "refresh", "demo": "run"}
+
+
+@dataclass(frozen=True)
+class PageState:
+    stale: bool                          # the results shown are not current
+    message: str
+    attempted_at: str                    # when the latest pipeline run started (UTC text)
+    last_run_id: int | None              # the results shown, if any
+    last_as_of: dt.date | None
+    age: str | None                      # how long ago those results were made, in words
+
+
+def age_words(started_at, now):
+    seconds = (now - dt.datetime.fromisoformat(started_at)).total_seconds()   # negative reads as < 1 min
+    for size, word in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            count = int(seconds // size)
+            return f"{count} {word}" + ("" if count == 1 else "s")
+    return "less than a minute"
+
+
+def page_state(connection, now=None):
+    """None when the latest pipeline run succeeded (or none was logged). Otherwise what the page
+    must say: stale results after a failed run or a run with no new data, or, when only the weekly
+    calibration failed, a note that the flags are current but the report was not updated."""
+    latest = connection.execute(
+        "SELECT origin, started_at, status, failed_stage, reason FROM pipeline_run "
+        "WHERE status != 'running' ORDER BY id DESC LIMIT 1").fetchone()
+    if latest is None:
+        return None
+    origin, attempted, status, failed_stage, reason = latest
+    when = attempted[:16].replace("T", " ") + " UTC"
+    if status == "ok":
+        if failed_stage != "calibrate":
+            return None
+        return PageState(False, f"The flags are current, but the weekly calibration could not be updated "
+                                f"in the latest {ORIGIN_WORDS.get(origin, 'run')} ({when}): {reason}. "
+                                "The Reports tab shows the weeks calibrated before it.", attempted,
+                         None, None, None)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    good = connection.execute("SELECT id, as_of, started_at FROM run ORDER BY id DESC LIMIT 1").fetchone()
+    what = (f"failed at {STAGE_WORDS.get(failed_stage, failed_stage)}: {reason}" if status == "failed"
+            else "found no new sales data")
+    head = f"These results are not current. The latest {ORIGIN_WORDS.get(origin, 'run')} ({when}) {what}."
+    if good is None:
+        return PageState(True, head + " There are no earlier results to show.", attempted, None, None, None)
+    age = age_words(good[2], now)
+    return PageState(True, f"{head} Showing run {good[0]}, data as of {good[1]}, made {age} ago.",
+                     attempted, good[0], _date(good[1]), age)
+
+
 # ------------------------------------------------------------------ exceptions and the log
 def exceptions_view(connection, status="open"):
     query = ("SELECT id, type, record_ref, reason, status, created_at, resolved_by, resolved_at, "

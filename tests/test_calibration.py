@@ -8,7 +8,7 @@ import pytest
 
 from src.calibration import calibrate, week_start, weeks_to_calibrate
 from src.db import connect, initialize
-from src.risk import run_risk
+from src.pipeline import run_pipeline
 from tests.dashboard_data import build_store
 from tests.risk_data import CONFIG, day
 
@@ -269,10 +269,10 @@ def test_no_table_ties_a_discard_to_a_lot(s):
 
 
 # ------------------------------------------------------------------ run by the engine
-def test_a_run_calibrates_the_week_that_just_completed(tmp_path):
+def test_a_pipeline_run_calibrates_the_week_that_just_completed(tmp_path):
     connection = build_store(tmp_path)
-    run_risk(connection, CONFIG, as_of=day(49))                # a Monday
-    assert connection.execute("SELECT COUNT(*) FROM calibration").fetchone()[0] == 0
-    run_risk(connection, CONFIG, as_of=day(56))                # the next Monday
+    run_pipeline(connection, CONFIG, as_of=day(49))            # a Monday
+    assert connection.execute("SELECT COUNT(*) FROM calibration_week").fetchone()[0] == 0
+    run_pipeline(connection, CONFIG, as_of=day(56))            # the next Monday
     weeks = [w for (w,) in connection.execute("SELECT week_start FROM calibration_week")]
     assert weeks == [str(day(49))]

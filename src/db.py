@@ -354,6 +354,31 @@ CREATE TABLE IF NOT EXISTS pattern_discard (
     PRIMARY KEY (pattern_id, scan_id)
 );
 
+-- The run log (K6, the report's run_log). One row per daily pipeline run or Refresh, and one per
+-- stage. status: 'running' until it ends, then 'ok', 'failed' (a stage that later stages depend on
+-- failed) or 'no_new_data' (no new sales arrived). run_id is the results it produced, if any.
+CREATE TABLE IF NOT EXISTS pipeline_run (
+    id           INTEGER PRIMARY KEY,
+    origin       TEXT NOT NULL,                -- 'daily', 'refresh' or 'demo'
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    as_of        TEXT,
+    status       TEXT NOT NULL CHECK (status IN ('running', 'ok', 'failed', 'no_new_data')),
+    failed_stage TEXT,
+    reason       TEXT NOT NULL DEFAULT '',
+    run_id       INTEGER REFERENCES run (id)
+);
+CREATE TABLE IF NOT EXISTS pipeline_stage (
+    pipeline_run_id INTEGER NOT NULL REFERENCES pipeline_run (id),
+    stage           TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK (status IN ('ok', 'failed', 'not_run')),
+    started_at      TEXT,
+    finished_at     TEXT,
+    seconds         REAL,
+    detail          TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (pipeline_run_id, stage)
+);
+
 -- record_ref points at a source line or key and never holds the raw row, because a raw
 -- discard row would carry an employee identifier.
 CREATE TABLE IF NOT EXISTS exception (

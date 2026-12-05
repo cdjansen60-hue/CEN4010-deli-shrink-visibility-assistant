@@ -20,7 +20,7 @@ from src.access import audit, authorize
 from src.db import now_text
 from src.ingest import NOTE_MAX_CHARS, register_source_file
 from src.interpreter import interpret_pending
-from src.risk import run_risk
+import src.pipeline as pipeline
 from src.stock import as_of_date
 
 DECISIONS = ("reviewed", "dismissed", "reopened")
@@ -290,13 +290,15 @@ def refresh(connection, config, user, pipeline_config):
         raise
     audit(connection, user.username, "refresh", detail="started")
     try:
-        result = run_risk(connection, pipeline_config)
-    except Exception as error:
-        audit(connection, user.username, "refresh", detail=f"failed: {type(error).__name__}")
-        raise ReviewError("The refresh failed. The last good results are still shown.") from error
+        outcome = pipeline.run_pipeline(connection, pipeline_config, origin="refresh")
     finally:
         with connection:
             connection.execute("DELETE FROM refresh_lock")
+    if outcome.status != "ok":
+        audit(connection, user.username, "refresh",
+              detail=f"failed at {outcome.failed_stage}: {outcome.reason}"[:500])
+        raise ReviewError("The refresh failed. The last good results are still shown.")
+    result = outcome.run
     audit(connection, user.username, "refresh", f"run {result.run_id}",
           f"as of {result.as_of}, {len(result.flags)} flags, {result.forecast_source} forecast")
     return result

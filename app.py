@@ -109,11 +109,12 @@ def render_account_bar(connection, access_config, config, user, is_manager):
             st.rerun()
 
 
-def render_run_header(header):
+def render_run_header(header, stale=False):
     compared = (f"Compared with run {header.previous_run_id} (data as of {header.previous_as_of})."
                 if header.previous_run_id else "No earlier run to compare with.")
     st.markdown(f"<div style='font-size:2.2rem;font-weight:700;line-height:1.15'>"
-                f"Data as of {header.as_of:%a} {header.as_of}</div>", unsafe_allow_html=True)
+                f"{'Last good data:' if stale else 'Data as of'} {header.as_of:%a} {header.as_of}</div>",
+                unsafe_allow_html=True)
     st.markdown(f"Run {header.run_id}, started {header.started_at[:16].replace('T', ' ')} UTC. "
                 f"Dates here are the data's dates, not today's.  \n{header.forecast_label}.  \n{compared}")
     if header.forecast_reason:
@@ -726,19 +727,23 @@ def main():
         # Everything above the tabs that comes and goes (the refresh warning, a result message)
         # lives inside a container made here, so the tabs never move down the page. Streamlit
         # forgets which tab was open when an element appears above them.
-        bar_slot, flash_slot = st.container(), st.container()
+        bar_slot, flash_slot, stale_slot = st.container(), st.container(), st.container()
         with bar_slot:
             st.markdown(BUTTON_CSS, unsafe_allow_html=True)
             render_account_bar(connection, access_config, config, user, is_manager)
         with flash_slot:
             show_flash()
+        state = views.page_state(connection)
+        with stale_slot:
+            if state is not None:
+                (st.error if state.stale else st.warning)(state.message)
         compare_slot, info_slot = st.columns([3, 7])
         compare_name = compare_slot.selectbox("Compare with", list(COMPARISONS))
         compare = COMPARISONS[compare_name]
         header = views.run_header(connection, None, compare)
         if header is not None:
             with info_slot:
-                render_run_header(header)
+                render_run_header(header, stale=bool(state and state.stale))
         overview_tab, flags_tab, notes_tab, exceptions_tab, log_tab, reports_tab = st.tabs(
             ["Overview", "Flags", "Notes and events", "Exceptions", "Action log", "Reports"])
         with overview_tab:
