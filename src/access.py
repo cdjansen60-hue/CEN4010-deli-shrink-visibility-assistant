@@ -95,14 +95,18 @@ _DUMMY_HASH = hash_password("not a real password", salt=b"\0" * 16)
 
 
 # ------------------------------------------------------------------ audit log
-def audit(connection, username, action, target="", detail="", outcome="allowed"):
-    """Append one row. Never pass a password or a note's full text as detail."""
-    with connection:
-        connection.execute(
-            "INSERT INTO audit_log (at, username, action, target, detail, outcome) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (now_text(), str(username)[:64], action, str(target)[:200], str(detail)[:500],
-             outcome))
+def audit(connection, username, action, target="", detail="", outcome="allowed", commit=True):
+    """Append one row. Never pass a password or a note's full text as detail. With
+    commit=False the row joins the caller's open transaction, so it is kept or rolled back
+    together with the change it records."""
+    row = (now_text(), str(username)[:64], action, str(target)[:200], str(detail)[:500], outcome)
+    sql = ("INSERT INTO audit_log (at, username, action, target, detail, outcome) "
+           "VALUES (?, ?, ?, ?, ?, ?)")
+    if commit:
+        with connection:
+            connection.execute(sql, row)
+    else:
+        connection.execute(sql, row)
 
 
 # ------------------------------------------------------------------ accounts

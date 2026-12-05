@@ -190,6 +190,40 @@ CREATE TABLE IF NOT EXISTS flag (
     UNIQUE (run_id, line_id)
 );
 
+-- A manager's decision on a flagged lot. The status of a lot follows its latest decision
+-- ('reviewed', 'dismissed', or 'reopened' meaning open again), whichever run the flag came from.
+-- projected_unsold is what the flag said when the decision was made, so a later change is visible.
+CREATE TABLE IF NOT EXISTS review (
+    id               INTEGER PRIMARY KEY,
+    line_id          TEXT NOT NULL REFERENCES lot (line_id),
+    flag_id          INTEGER NOT NULL REFERENCES flag (id),
+    reviewer         TEXT NOT NULL,
+    decision         TEXT NOT NULL CHECK (decision IN ('reviewed', 'dismissed', 'reopened')),
+    reason           TEXT NOT NULL DEFAULT '',
+    projected_unsold REAL NOT NULL,
+    decided_at       TEXT NOT NULL,
+    CHECK (decision != 'dismissed' OR length(trim(reason)) > 0)
+);
+
+-- An action the manager took outside the system (an order reduced, say). It is only recorded:
+-- nothing here places an order, rotates stock, discards or marks anything down.
+CREATE TABLE IF NOT EXISTS flag_action (
+    id          INTEGER PRIMARY KEY,
+    line_id     TEXT NOT NULL REFERENCES lot (line_id),
+    flag_id     INTEGER NOT NULL REFERENCES flag (id),
+    kind        TEXT NOT NULL CHECK (kind IN ('order_reduced', 'rotation_tightened', 'stock_moved', 'other')),
+    detail      TEXT NOT NULL DEFAULT '',
+    recorded_by TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+
+-- At most one refresh runs at a time. A row older than the timeout is a crashed run's leftover.
+CREATE TABLE IF NOT EXISTS refresh_lock (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    started_at TEXT NOT NULL,
+    started_by TEXT NOT NULL
+);
+
 -- Dashboard accounts (C8). Only the hash of a password is kept. An account is assigned to one
 -- store and department; a user is never deleted, only made inactive, so the audit log still
 -- names them.
@@ -229,7 +263,10 @@ CREATE TABLE IF NOT EXISTS exception (
     record_ref     TEXT NOT NULL,
     reason         TEXT NOT NULL,
     status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
-    created_at     TEXT NOT NULL
+    created_at     TEXT NOT NULL,
+    resolved_by     TEXT,
+    resolved_at     TEXT,
+    resolution_note TEXT
 );
 """
 

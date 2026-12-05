@@ -36,6 +36,11 @@ from src.stock import EPSILON, as_of_date, replay_all
 ALLOCATION_ASSUMPTION = ("Sales are allocated to the oldest expiration first (FIFO is assumed); "
                          "discards are allocated to the oldest lot with stock; lots with no "
                          "expiration date come last.")
+# A new run's flag starts with its lot's current status: the latest manager decision on the lot
+# (a dismissed or reviewed flag stays that way across runs), otherwise open. One placeholder.
+LOT_STATUS_SQL = ("COALESCE((SELECT CASE decision WHEN 'dismissed' THEN 'dismissed' "
+                  "WHEN 'reviewed' THEN 'reviewed' ELSE 'open' END FROM review "
+                  "WHERE line_id = ? ORDER BY id DESC LIMIT 1), 'open')")
 BASELINE = "baseline"
 MODEL = "model"
 
@@ -268,12 +273,12 @@ def run_risk(connection, config, as_of=None):
         connection.executemany(
             "INSERT INTO flag (run_id, line_id, days_to_expiration, estimated_stock, "
             "projected_unsold_low, projected_unsold, projected_unsold_high, threshold, rank, "
-            "forecast_source, data_labels, allocation_assumption) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "forecast_source, data_labels, allocation_assumption, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, " + LOT_STATUS_SQL + ")",
             [(run_id, flag.line_id, flag.days_to_expiration, flag.estimated_stock,
               flag.projected_unsold_low, flag.projected_unsold, flag.projected_unsold_high,
               flag.threshold, flag.rank, flag.forecast_source, "; ".join(flag.labels),
-              ALLOCATION_ASSUMPTION) for flag in ranked])
+              ALLOCATION_ASSUMPTION, flag.line_id) for flag in ranked])
     return RunResult(run_id, as_of, ranked, all_skipped, choice.source, choice.reason)
 
 
