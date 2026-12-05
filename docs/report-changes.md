@@ -246,7 +246,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R14. The dashboard opens on an overview of every lot
 
-- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** Caleb asked for a landing page with a table of all items with their expiration and projections, with flags kept on the Flags tab. Until now only flagged lots had a stored projection. A run now stores a row for every lot it looks at (`lot_projection`): the estimated stock, the projected unsold and its range, the flag threshold for that lot, and a status saying why a lot has no projection (it expires after the forecast horizon, it has no expiration date, there is too little sales history, or missing sales days suppressed its flag). The overview shows what is on hand, what is projected to sell (on hand less what is projected to be left), and what is projected to be left at expiry, so a manager does not do the subtraction; flags are still decided on the unsold quantity (FR-5). An unflagged lot's status names its own threshold, because the threshold is the larger of one selling unit and 10% of the lot received and so differs from lot to lot. Column headings now say "projected" or "est." with one line of legend naming tier 2, so FR-8's labeling is kept in plainer words; say so if you would rather the headings read "tier 2".
 - **Where and what (three edits and an Appendix B row):**
 
