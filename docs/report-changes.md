@@ -279,3 +279,26 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
   | Change | Reason | Effect on the design |
   |---|---|---|
   | The manager can pick the event's day or days on a calendar, which writes the dates into the note | Typing a date into a note is slow and error-prone, and the calendar also shows what is already on each day. | 7.4 (flow 2), C7, FR-3. I2 and the confirmation gate (K2) are unchanged. |
+
+## R16. How the calibration picks a projection, and what counts as a recurring pattern
+
+- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Why:** Step 7 (decisions D1 and D3 in `docs/step7-calibration-design-draft.md`, accepted 2026-12-05). A lot's projection changes every day, and on its expiration day it is simply what is left, so the report must say which projection it compares with the discards; the prototype uses the one shown 3 days before the lot expired, which a manager could still have acted on. FR-10 surfaces "items discarded in three or more consecutive weeks"; read literally, that flagged 12 to 15 of the 42 demo items in any three-week stretch, because some discard happens in more than half of all item-weeks. The prototype counts a week only when the item discarded at least the larger of one selling unit and 10% of what it received that week, which flags a handful.
+- **Where and what (three edits and an Appendix B row):**
+
+  1. **Section 4, FR-10, requirement text.**
+     - Current: "…and shall surface items discarded in three or more consecutive weeks."
+     - New: "…and shall surface items whose weekly discards reach the larger of one selling unit or 10% of that week's receipts in three or more consecutive weeks."
+
+  2. **Section 4.2, the "Discard validation" row.**
+     - Current: "Weekly, per item: projected unsold against discarded quantity. No lot-level confirmation is claimed, because discard scans carry no expiration date."
+     - New: "Weekly, per item: the projected unsold quantity of the lots that expired that week, as projected 3 days before each expired, against the quantity discarded that week. No lot-level confirmation is claimed, because discard scans carry no expiration date."
+
+  3. **Section 2.10, new bullet directly after the "Records cannot be corrected in the prototype" bullet.**
+     - New: "- **Calibration counts every discard.** A discard scan records no reason, so damaged product is counted with expired leftovers, and the weekly variance includes both."
+
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | Calibration uses the projection shown 3 days before each lot expired; a recurring pattern needs discards of at least one unit and 10% of the week's receipts three weeks running | A projection made on the expiration day proves nothing, and any-discard-at-all flagged about a third of the items every few weeks. | FR-10, 4.2 (Discard validation), 2.10, C6, E8. |

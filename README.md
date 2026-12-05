@@ -27,7 +27,7 @@ flowchart TD
     C3 -->|"proposed event"| C2
     C2 <--> C7["C7 Review dashboard (Streamlit)"]
     C8["C8 Access control and audit"] --- C7
-    C6["C6 Weekly calibration and monitoring"] -.->|"not built yet"| C2
+    C6["C6 Weekly calibration and patterns"] --- C2
 ```
 
 Three decisions shape most of what the system does. First, stock is tracked per lot (one delivery line is one lot) because a single item usually holds several expiration dates at once, and sales are assumed to come from the oldest lot first. Second, a trained forecast always runs beside a plain same-weekday average, and the average is used whenever the trained model does not beat it on a backtest, so the more complicated component has to earn its place. Third, the only part that uses a language model is reading a manager's free-text note, and what it returns is a proposal: it has no effect on any forecast until the manager confirms it, so a model's reading of a note never changes a number unreviewed. When no API key is set, a rule-based stand-in reads the notes instead, and the dashboard labels it "Mock interpreter" wherever it appears.
@@ -36,7 +36,7 @@ Everything the system projects is labeled as an estimate and kept visibly apart 
 
 ## What is implemented
 
-Steps 1 to 6 of the build order in the report are implemented and tested: the synthetic data generator, ingestion and the exception queue, the baseline forecast and the lot risk engine, the trained forecast and its backtest, the event interpreter with its confirmation gate, and the review dashboard with accounts, roles, and an audit log. Two steps are not done. The weekly calibration and recurring-pattern reports (step 7) are not built, so the Reports tab is a placeholder, and failure handling (step 8) is only partly there: the stale-run banner and a single daily pipeline command do not exist yet, and a run over 500 items has not been timed. The Solution Design Report separates what was planned from what was built, and `docs/report-changes.md` lists each place where building it changed the plan.
+Steps 1 to 7 of the build order in the report are implemented and tested: the synthetic data generator, ingestion and the exception queue, the baseline forecast and the lot risk engine, the trained forecast and its backtest, the event interpreter with its confirmation gate, the review dashboard with accounts, roles, and an audit log, and the weekly calibration and recurring-pattern report on its Reports tab. One step is not done: failure handling (step 8) is only partly there, since the stale-run banner and a single daily pipeline command do not exist yet, and a run over 500 items has not been timed. The Solution Design Report separates what was planned from what was built, and `docs/report-changes.md` lists each place where building it changed the plan.
 
 ## Prerequisites
 
@@ -62,7 +62,7 @@ The remaining commands in this file use the Windows form of the path, `.venv\Scr
 
 ## Quick demo
 
-The fastest way to see the prototype is the demo setup, which does in one step what the manual commands further down do separately. It generates synthetic data, loads it, reads the notes with the mock interpreter, runs the forecast and risk engine twice (once for the day before the data ends and once for the last day, so there is something to compare against), and creates two accounts. It takes about 25 seconds, and `--launch` starts the dashboard when it finishes.
+The fastest way to see the prototype is the demo setup, which does in one step what the manual commands further down do separately. It generates synthetic data, loads it, reads the notes with the mock interpreter, runs the forecast and risk engine once for each day of the last four weeks (so the Reports tab has completed weeks to calibrate and there is a previous run to compare against), and creates two accounts. It takes about two minutes, almost all of it in those daily runs; `--history-weeks 0` builds in about 25 seconds with an empty Reports tab, and `--launch` starts the dashboard when it finishes.
 
 ```
 .venv\Scripts\python.exe -m scripts.demo_setup --launch
@@ -75,6 +75,7 @@ A short path through the dashboard shows most of what it does:
 - **Overview** is the landing page. It lists every lot with stock, soonest expiration first, with what is on hand, what is projected to sell, what is projected to be left over at expiry (with a likely range), how that changed since the previous run, and either "Flagged" or the reason a lot has no projection. A lot that is not flagged names its own threshold, because the threshold is the larger of one selling unit and 10% of what the lot received, so the same leftover can be fine for one lot and flagged for another.
 - **Flags** shows only the lots at risk, ranked, with a one-line reason and the events or holidays that move the forecast, which appear once an event has been confirmed (see the next item). Choosing a flag opens its basis: the lot record, the day-by-day forecast with its interval, the context that was used, and the stock-allocation assumption. As the manager, mark it reviewed, dismiss it with a reason, or record an action you took outside the system. Nothing here places an order.
 - **Notes and events** opens on a calendar. Each day with a confirmed event is marked with a green dot, a day with an event waiting for a decision with a yellow one, and holidays with a star; the last day of data is in brackets. Click a day to see what is on it, or click a later day as well to select a range, and the note form beside the calendar then asks what is happening on those days without making you type the date (the date is added to the note for you). The demo has a note waiting from the last day of data, and the label "Mock interpreter" is visible because no API key is set. Confirm the waiting event (the Confirm button is green and Reject red, matching the calendar's dots), then press Refresh forecasts at the top of the page (it asks for confirmation first). In the default demo, two flags clear, the page lists them under "Cleared since the last run" with the event named as the reason, and the affected lots show chips such as "Home game +27%", the model's estimate of how much that event lifts demand.
+- **Reports** compares, for each completed week and item, what the system projected would be left of the lots that expired that week (as shown three days before each expired) with what was actually scanned as discarded, and lists items that discarded more than their weekly threshold three weeks running, with the scans behind each. The comparison is at item level only, because a discard scan records no lot.
 - **Action log** shows the review and action just recorded, and signing in as `demo-staff` shows the same screens with no controls.
 
 ## Running it step by step
@@ -115,7 +116,8 @@ The suite takes a few minutes, mostly in the tests that train the forecast model
 | E7 | Review, dismissal, and action are logged and nothing is executed | `tests/test_review.py` |
 | E10 | Unauthenticated and unassigned users are denied; no employee ID appears in any output | `tests/test_access.py`, `tests/test_dashboard_privacy.py` |
 | E12, E13, E14 | 25 flags in one list; each flag traces to its lot, forecast, context, and allocation; every projected number carries its label | `tests/test_app.py`, `tests/test_views.py` |
-| E8, E9, E11 | Calibration report, stale-run banner, and a 500-item timing | Not built yet |
+| E8 | The weekly report shows projected against discarded per item, and a three-week pattern with its scans, with no lot-level claim | `tests/test_calibration.py`, `tests/test_demo_setup.py` |
+| E9, E11 | Stale-run banner and a 500-item timing | Not built yet |
 
 Three scripts report on the forecast and the interpreter and are not part of the test suite: `python -m scripts.check_effects --data data/generated` prints how well the generated weekday, holiday, and event effects are recovered, `python -m scripts.check_event_benefit` shows how much confirmed events improve the forecast and how early they must be known, and `python -m scripts.eval_interpreter --data data/generated` scores an interpreter on the generated notes (add `--real` to use the API, which costs a small amount and is never run by the tests).
 
