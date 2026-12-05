@@ -7,8 +7,9 @@ from src.access import authenticate
 from src.interpreter import MockInterpreter
 from src.review import (decide_event, record_action, resolve_exception, review_flag, submit_note)
 from src.risk import run_risk
+from src import views
 from src.views import (COMPARE_WEEK, Shown, action_log, comparison_run, exceptions_view, flag_basis,
-                       flag_list, notes_view, numbers_without_a_tier, observed, projected, reason_text,
+                       flag_list, notes_view, numbers_without_a_tier, num_text, observed, projected, reason_text, signed_text,
                        run_header)
 from tests.dashboard_data import (ACCESS, AS_OF, PASSWORD, Model, build_store,
                                   confirm_event_in_store, one, use_model)
@@ -53,8 +54,7 @@ def test_a_baseline_run_lists_the_flags_ranked_soonest_first_with_tiers(store):
     assert s1.days_to_expiration == observed(5, "days") and s1.days_to_expiration.tier == 1
     assert (s1.projected_low, s1.projected_high, s1.change) == (None, None, None)
     assert (s1.status, s1.status_by, s1.forecast_source) == ("open", None, "baseline")
-    assert s1.reason == ("Turkey lot S1 (12 lb) expires in 5 days; about 4.0 lb is projected unsold "
-                         "at the baseline pace.")
+    assert s1.reason == "About 4.0 lb of the 12.0 lb on hand is projected to be left at expiry, at the baseline pace."
     header = view.header
     assert (header.run_id, header.as_of, header.forecast_source) == (1, AS_OF, "baseline")
     assert "Baseline forecast" in header.forecast_label and "not used" in header.forecast_label
@@ -67,8 +67,7 @@ def test_a_model_run_shows_the_range_and_says_so_in_the_reason(store, monkeypatc
     # 12 lb over 5 days: demand 2.0 a day gives 2.0 unsold; the range runs from 90th to 10th pct.
     assert (s1.projected_unsold.value, s1.projected_low.value, s1.projected_high.value) == (
         pytest.approx(2.0), pytest.approx(0.0), pytest.approx(4.0))
-    assert s1.reason == ("Turkey lot S1 (12 lb) expires in 5 days; about 2.0 lb is projected unsold "
-                         "at the current pace (range 0.0 to 4.0).")
+    assert s1.reason == "About 2.0 lb of the 12.0 lb on hand is projected to be left at expiry (range 0.0 to 4.0 lb)."
     assert "Model forecast" in flag_list(store).header.forecast_label
 
 
@@ -77,14 +76,39 @@ def test_no_runs_gives_no_list(store):
 
 
 def test_every_reason_is_at_most_two_sentences_and_fits_a_line():
-    cases = [("Turkey", "S1", 12, "lb", 5, 4.0, None, None),
-             ("Sliced honey ham, low sodium", "RCV01461", 185, "lb", 1, 25.34, 0.0, 52.01),
-             ("Rotisserie chicken", "L-1", 1, "each", 14, 0.5, 0.0, 1.0)]
+    cases = [(12, "lb", 4.0, None, None), (185, "lb", 25.34, 0.0, 52.01), (1, "ct", 0.5, 0.0, 1.0),
+             (251, "ct", 39.015, 0.0, 120.4)]
     for case in cases:
         text = reason_text(*case)
         sentences = [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
-        assert len(sentences) <= 2 and len(text) <= 160, text
-    assert "expires in 1 day;" in reason_text(*cases[1]) and "14 days" in reason_text(*cases[2])
+        assert len(sentences) <= 2 and len(text) <= 110, text
+
+
+def test_counts_are_whole_numbers_and_weights_keep_one_decimal():
+    assert reason_text(251, "ct", 39.015, 0.0, 120.4) == (
+        "About 39 ct of the 251 ct on hand is projected to be left at expiry (range 0 to 120 ct).")
+    assert reason_text(24, "ct", 7.59, None, None).startswith("About 8 ct of the 24 ct on hand")
+    assert (num_text(7.6, "ct"), num_text(-0.3, "ct"), num_text(7.6, "lb")) == ("8", "0", "7.6")
+    assert (num_text(2.5, "ct"), num_text(3.5, "ct"), num_text(-2.5, "ct")) == ("3", "4", "-3")
+    assert (signed_text(2.4, "ct"), signed_text(-2.6, "ct"), signed_text(-0.2, "ct")) == (
+        "+2 ct", "-3 ct", "+0 ct")
+    assert (signed_text(2.04, "lb"), signed_text(-4.0, "lb"), signed_text(-0.01, "lb")) == (
+        "+2.0 lb", "-4.0 lb", "+0.0 lb")
+    assert projected(12.4, "ct").text == "12 ct" and projected(12.4, "lb").text == "12.4 lb"
+    assert projected(0.02, "lb").text == "0.0 lb"
+
+
+def test_a_count_item_shows_whole_numbers_everywhere_on_its_row(store, monkeypatch):
+    store.execute("UPDATE item SET selling_unit = 'ct' WHERE item_id = 'ITM1'")
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 1.3, "ITM2": 1.0})
+    run_with(monkeypatch, store, {"ITM1": 1.9, "ITM2": 1.0})
+    row = rows_by_lot(flag_list(store))["S1"]                           # 12 - 5 x 1.9 = 2.5
+    assert row.estimated_stock.text == "12 ct" and row.projected_unsold.text == "3 ct"   # 2.5 rounds up
+    assert row.reason == "About 3 ct of the 12 ct on hand is projected to be left at expiry (range 1 to 4 ct)."
+    assert views.describe_change(row.change) == "Better, -3 ct (was 6 ct)"
+    assert row.projected_low.text == "1 ct"
+    assert flag_basis(store, row.flag_id).lot.received_qty.text == "12 ct"
 
 
 # ------------------------------------------------------------------ changes since last run
@@ -354,7 +378,7 @@ def test_a_notes_candidate_shows_the_effect_the_last_run_estimated(store, monkey
     confirm_event_in_store(store, 58)
     run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
     (note,) = notes_view(store)
-    assert note.candidate.effect_text == "The model's estimate: +10% on these days (tier 2, projected)."
+    assert note.candidate.effect_text == "The model's estimate: +10% on these days (projected, tier 2)."
     assert not note.is_mock and note.candidate.interpreter == "x"
 
 
@@ -427,8 +451,8 @@ def test_the_check_for_untiered_numbers_catches_a_bare_number():
 
 
 def test_shown_says_what_it_is_and_formats_itself():
-    assert projected(4.0, "lb").text == "4.0 lb" and projected(4.0, "lb").tier_name == "tier 2, projected"
-    assert observed(12, "lb").tier_name == "tier 1, observed"
+    assert projected(4.0, "lb").text == "4.0 lb" and projected(4.0, "lb").tier_name == "projected (tier 2)"
+    assert observed(12, "lb").tier_name == "recorded (tier 1)"
     assert projected(12.34, "%").text == "+12%" and projected(-10.0, "%").text == "-10%"
     assert projected(None, "lb").text == "n/a"
     assert observed(5, "days").text == "5 days" and observed(1, "days").text == "1 day"

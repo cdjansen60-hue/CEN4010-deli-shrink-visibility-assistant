@@ -21,7 +21,26 @@ from src.review import latest_run
 
 TIER_OBSERVED = 1
 TIER_PROJECTED = 2
-TIER_NAMES = {TIER_OBSERVED: "tier 1, observed", TIER_PROJECTED: "tier 2, projected"}
+TIER_NAMES = {TIER_OBSERVED: "recorded (tier 1)", TIER_PROJECTED: "projected (tier 2)"}
+# Units sold by the piece. A quantity in one of these is shown as a whole number.
+COUNT_UNITS = {"ct", "each", "ea", "count", "pc", "pcs", "piece", "pieces"}
+
+
+def num_text(value, unit):
+    """A quantity's number: whole for counts, one decimal for weights. Never '-0'."""
+    if unit in COUNT_UNITS:
+        whole = int(abs(value) + 0.5 + 1e-9)          # halves round up (and 2.4999999 is 2.5)
+        return f"{-whole if value < 0 and whole else whole}"
+    return f"{0.0 if abs(value) < 0.05 else value:.1f}"
+
+
+def qty_text(value, unit):
+    return f"{num_text(value, unit)} {unit}".strip()
+
+
+def signed_text(value, unit):
+    sign = "-" if value < 0 and num_text(value, unit).lstrip("-") not in ("0", "0.0") else "+"
+    return f"{sign}{num_text(abs(value), unit)} {unit}".strip()
 CHANGE_TOLERANCE = 0.05          # a change in projected unsold smaller than this is "Unchanged"
 REASON_MAX_CHARS = 160
 COMPARE_PREVIOUS, COMPARE_WEEK = "previous", "week"
@@ -43,7 +62,7 @@ class Shown:
             return f"{self.value:+.0f}%"
         if self.unit == "days":
             return f"{self.value:.0f} day" + ("" if round(self.value) == 1 else "s")
-        return f"{self.value:.1f} {self.unit}".strip()
+        return qty_text(self.value, self.unit)
 
     @property
     def tier_name(self):
@@ -284,13 +303,14 @@ def _row(connection, sql, args=()):
     return connection.execute(sql, args).fetchone()
 
 
-def reason_text(item_description, line_id, received, unit, days, projected_value, low, high):
-    """The one-line reason on a flag: at most two sentences (NFR-2)."""
-    head = (f"{item_description} lot {line_id} ({received:.0f} {unit}) expires in "
-            f"{_plural(days, 'day')}; about {projected_value:.1f} {unit} is projected unsold")
+def reason_text(stock, unit, projected_value, low, high):
+    """The one-line reason on a flag: one sentence (NFR-2 allows two). The item, lot and days are
+    in their own columns, so the reason only says how much is likely to be left."""
+    head = (f"About {qty_text(projected_value, unit)} of the {qty_text(stock, unit)} on hand is "
+            "projected to be left at expiry")
     if low is not None and high is not None:
-        return f"{head} at the current pace (range {low:.1f} to {high:.1f})."
-    return f"{head} at the baseline pace."
+        return f"{head} (range {num_text(low, unit)} to {qty_text(high, unit)})."
+    return f"{head}, at the baseline pace."
 
 
 # ------------------------------------------------------------------ runs and comparison
@@ -357,8 +377,8 @@ def run_header(connection, run_id=None, compare=COMPARE_PREVIOUS):
             pct = _effect_pct_for(effects, candidate_id)
             text = _event_label(event[1]) + (f" {pct:+.0f}%" if pct is not None else "")
             since.append((text, _dates_text(event[2], event[3]), event[7]))
-    source_label = ("Model forecast (tier 2, projected)" if row[3] == "model"
-                    else "Baseline forecast (tier 2, projected): events and holidays are not used")
+    source_label = ("Model forecast (projected, tier 2)" if row[3] == "model"
+                    else "Baseline forecast (projected, tier 2): events and holidays are not used")
     return RunHeader(row[0], _date(row[1]), row[2], row[3], source_label, row[4],
                      previous[0] if previous else None, previous[1] if previous else None,
                      tuple(since))
@@ -383,7 +403,7 @@ def describe_change(change):
         return "New"
     if change.kind == "Unchanged":
         return f"Unchanged ({change.previous.text})"
-    return f"{change.kind}, {change.delta.value:+.1f} {change.delta.unit} (was {change.previous.text})"
+    return f"{change.kind}, {signed_text(change.delta.value, change.delta.unit)} (was {change.previous.text})"
 
 
 def describe_chips(chips):
@@ -438,19 +458,19 @@ def _flag_rows(connection, run_id, as_of, previous):
         change = _change(unsold, previous_flags.get(line_id), previous[1], unit) if previous else None
         note = None
         if status == "dismissed" and decision and abs(unsold - decision[3]) > CHANGE_TOLERANCE:
-            note = (f"Dismissed at {decision[3]:.1f} {unit} projected unsold; "
-                    f"now {unsold:.1f} {unit}.")
+            note = (f"Dismissed at {qty_text(decision[3], unit)} projected unsold; "
+                    f"now {qty_text(unsold, unit)}.")
         line = None
         if no_events is not None and abs(no_events - unsold) > CHANGE_TOLERANCE:
-            line = (f"Without confirmed events this lot would project {no_events:.1f} {unit} unsold; "
-                    f"with them {unsold:.1f} {unit}.")
+            line = (f"Without confirmed events this lot would project {qty_text(no_events, unit)} "
+                    f"unsold; with them {qty_text(unsold, unit)}.")
         rows.append(FlagRow(
             flag_id, rank, item_id, description, line_id, observed(days, "days"), expiration_date,
             projected(stock, unit), projected(unsold, unit),
             projected(low, unit) if low is not None else None,
             projected(high, unit) if high is not None else None,
             status, who, when, source,
-            reason_text(description, line_id, received, unit, days, unsold, low, high),
+            reason_text(stock, unit, unsold, low, high),
             change, _chips_for(effects, as_of, expiration_date), line, note))
     return tuple(rows)
 
@@ -622,7 +642,7 @@ def _candidate_view(connection, candidate, effects, run_source):
              for kind, ref, _, _, _, p, _, _ in effects):
         effect_text = "No effect learned: too little history, so these days are forecast as ordinary days."
     elif pct is not None:
-        effect_text = f"The model's estimate: {pct:+.0f}% on these days (tier 2, projected)."
+        effect_text = f"The model's estimate: {pct:+.0f}% on these days (projected, tier 2)."
     else:
         effect_text = "Takes effect at the next refresh."
     original = None

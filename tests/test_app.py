@@ -101,22 +101,22 @@ def test_an_account_made_inactive_is_signed_out_on_the_next_view(world):
 
 
 # ------------------------------------------------------------------ what the manager sees
-def test_the_flag_table_lists_the_flags_ranked_with_tier_tags(world):
+def test_the_flag_table_lists_the_flags_by_priority_and_marks_the_estimates(world):
     page = start(world, "maria")
     frame = table(page)
-    assert list(frame["Lot"]) == ["T1", "S1"] and list(frame["Rank"]) == [1, 2]
-    assert "Expires in (tier 1)" in frame.columns
-    assert {"Est. stock (tier 2)", "Projected unsold (tier 2)"} <= set(frame.columns)
-    assert frame["Projected unsold (tier 2)"][1].startswith("2.0 lb (0.0 to 4.0)")
-    assert all(len(reason) <= 160 for reason in frame["Reason"])
-    assert "tier 2" in texts(page) and "Run 1" in texts(page)
+    assert list(frame["Lot"]) == ["T1", "S1"] and list(frame["Priority"]) == [1, 2]
+    assert {"On hand (est.)", "Unsold at expiry (projected)"} <= set(frame.columns)
+    assert "Expires in" in frame.columns and not [c for c in frame.columns if "tier" in c]
+    assert frame["Unsold at expiry (projected)"][1].startswith("2.0 lb (0.0 to 4.0 lb)")
+    assert all(len(reason) <= 110 for reason in frame["Reason"])
+    assert "estimates (tier 2 in the design report)" in texts(page) and "Run 1" in texts(page)
 
 
 def test_the_run_header_names_the_run_and_says_the_dates_are_the_datas(world):
     page = start(world, "maria")
     text = texts(page)
     assert "data as of **2026-07-27**" in text and "not today's" in text
-    assert "Model forecast (tier 2, projected)" in text and "No earlier run to compare with." in text
+    assert "Model forecast (projected, tier 2)" in text and "No earlier run to compare with." in text
 
 
 def test_the_mock_interpreter_label_is_visible_on_the_notes_tab(world):
@@ -129,7 +129,7 @@ def test_a_flags_basis_shows_all_four_items_with_their_tiers(world):
     text = texts(page)
     for heading in ("1. The lot", "2. The forecast", "3. Context used", "4. Stock allocation"):
         assert heading in text
-    assert "tier 1, observed" in text and "tier 2, projected" in text
+    assert "recorded (tier 1)" in text and "projected (tier 2)" in text
     assert "oldest expiration first" in text
 
 
@@ -279,9 +279,9 @@ def test_25_flags_are_one_list_each_with_a_reason_of_two_sentences_or_fewer(busy
     assert len(page.dataframe) >= 2                              # the flag table, then the forecast table
     frame = table(page)
     assert len(frame) >= 25, len(frame)
-    days = [int(text.split()[0]) for text in frame["Expires in (tier 1)"]]
+    days = [int(text.split()[0]) for text in frame["Expires in"]]
     assert days == sorted(days)                                  # one list, soonest first
     for reason in frame["Reason"]:
         sentences = [s for s in re.split(r"(?<=[.!?])\s+", reason.strip()) if s]
-        assert len(sentences) <= 2 and len(reason) <= 160, reason
+        assert len(sentences) <= 2 and len(reason) <= 110, reason
     assert not page.exception

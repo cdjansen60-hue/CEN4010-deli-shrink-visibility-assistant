@@ -122,25 +122,51 @@ def render_run_header(header):
 
 
 # ------------------------------------------------------------------ flags
+LEGEND = ("Columns marked *projected* or *est.* are the system's estimates (tier 2 in the design "
+          "report), never observed facts. Everything else is recorded in the deli's files (tier 1).")
+
+
+def spread_text(low, high):
+    """' (0.0 to 4.0 lb)' for a projected range, or nothing when the baseline made the flag."""
+    if low is None or high is None:
+        return ""
+    unit = high.unit
+    return f" ({views.num_text(low.value, unit)} to {views.qty_text(high.value, unit)})"
+
+
 def flag_table(rows):
-    table = []
-    for row in rows:
-        spread = ""
-        if row.projected_low is not None:
-            spread = f" ({row.projected_low.value:.1f} to {row.projected_high.value:.1f})"
-        table.append({
-            "Rank": row.rank,
-            "Item": row.item_description,
-            "Lot": row.line_id,
-            "Expires in (tier 1)": row.days_to_expiration.text,
-            "Est. stock (tier 2)": row.estimated_stock.text,
-            "Projected unsold (tier 2)": row.projected_unsold.text + spread,
-            "Change": views.describe_change(row.change),
-            "Events": views.describe_chips(row.chips),
-            "Status": row.status,
-            "Reason": row.reason,
-        })
-    return table
+    return [{
+        "Priority": row.rank,
+        "Item": row.item_description,
+        "Lot": row.line_id,
+        "Expires in": row.days_to_expiration.text,
+        "On hand (est.)": row.estimated_stock.text,
+        "Unsold at expiry (projected)": row.projected_unsold.text
+                                        + spread_text(row.projected_low, row.projected_high),
+        "Change": views.describe_change(row.change),
+        "Events": views.describe_chips(row.chips),
+        "Status": row.status,
+        "Reason": row.reason,
+    } for row in rows]
+
+
+FLAG_COLUMNS = {
+    "Priority": st.column_config.NumberColumn(
+        "Priority", width="small", format="%d",
+        help="1 is the most urgent: the lot that expires soonest. Lots that expire on the same "
+             "day are ordered by how much is projected to go unsold, largest first."),
+    "Item": st.column_config.TextColumn("Item", width="medium"),
+    "Lot": st.column_config.TextColumn("Lot", width="small"),
+    "Expires in": st.column_config.TextColumn("Expires in", width="small"),
+    "On hand (est.)": st.column_config.TextColumn("On hand (est.)", width="small"),
+    "Unsold at expiry (projected)": st.column_config.TextColumn(
+        "Unsold at expiry (projected)", width="medium",
+        help="What is projected to be left when the lot expires, with the likely range."),
+    "Change": st.column_config.TextColumn("Change", width="medium"),
+    "Events": st.column_config.TextColumn("Events", width="medium"),
+    "Status": st.column_config.TextColumn("Status", width="small"),
+    "Reason": st.column_config.TextColumn("Reason", width="large"),
+}
 
 
 def render_flags(connection, access_config, user, is_manager):
@@ -153,9 +179,10 @@ def render_flags(connection, access_config, user, is_manager):
         return
     render_run_header(flags.header)
     st.subheader(f"{len(flags.rows)} flags, soonest expiration first")
-    st.caption("Every projected number is tier 2: an estimate, not an observed fact.")
+    st.caption(LEGEND)
     if flags.rows:
-        st.dataframe(flag_table(flags.rows), hide_index=True, width="stretch")
+        st.dataframe(flag_table(flags.rows), hide_index=True, width="stretch",
+                     column_config=FLAG_COLUMNS)
     else:
         st.write("No flags match.")
     if flags.cleared:
@@ -190,25 +217,25 @@ def render_flag_detail(connection, access_config, user, is_manager, row, compare
         st.markdown("**1. The lot** (what was recorded)")
         st.write(f"Received: {tier_caption(basis.lot.received_qty)}")
         st.write(f"Received on {basis.lot.receipt_date}, expires {basis.lot.expiration_date}, "
-                 f"from {basis.lot.source_file}  ·  tier 1, observed")
+                 f"from {basis.lot.source_file}  ·  recorded (tier 1)")
         st.markdown("**4. Stock allocation**")
         st.write(basis.allocation.assumption)
         st.write(f"Estimated stock of this lot: {tier_caption(basis.allocation.this_lot_estimate)}")
         for other in basis.allocation.other_lots:
             expires = other.expiration_date or "no expiration date"
-            estimate = f", estimated {other.estimated_stock.text}  ·  tier 2" if other.estimated_stock else ""
+            estimate = f", estimated {other.estimated_stock.text}  ·  projected (tier 2)" if other.estimated_stock else ""
             st.caption(f"Other lot {other.line_id}: received {other.received_qty.text}, "
                        f"expires {expires}{estimate}")
     with forecast_col:
         st.markdown("**2. The forecast** (per day until the lot expires)")
-        st.caption(f"{basis.forecast.source} forecast, tier 2, projected"
+        st.caption(f"{basis.forecast.source} forecast, projected (tier 2)"
                    + (f"  ·  {basis.forecast.model_version}" if basis.forecast.model_version else "")
                    + f"  ·  {basis.forecast.reason}")
         st.dataframe([{
-            "Day": str(day.day), "Baseline (tier 2)": day.baseline.text,
-            "10th pct (tier 2)": day.p10.text if day.p10 else "",
-            "Median (tier 2)": day.p50.text if day.p50 else "",
-            "90th pct (tier 2)": day.p90.text if day.p90 else ""} for day in basis.forecast.days],
+            "Day": str(day.day), "Baseline (projected)": day.baseline.text,
+            "10th pct (projected)": day.p10.text if day.p10 else "",
+            "Median (projected)": day.p50.text if day.p50 else "",
+            "90th pct (projected)": day.p90.text if day.p90 else ""} for day in basis.forecast.days],
             hide_index=True, width="stretch")
         st.write(f"Expected demand until expiry: {tier_caption(basis.forecast.expected_demand)}")
         if basis.forecast.change:
@@ -220,9 +247,9 @@ def render_flag_detail(connection, access_config, user, is_manager, row, compare
     st.markdown("**3. Context used**")
     if basis.context.holidays:
         st.write("Holidays: " + "; ".join(f"{name} ({day})" for day, name in basis.context.holidays)
-                 + "  ·  tier 1, observed")
+                 + "  ·  recorded (tier 1)")
     for event in basis.context.events:
-        effect = f", the model's estimate {event.effect.text} (tier 2)" if event.effect else \
+        effect = f", the model's estimate {event.effect.text} (projected, tier 2)" if event.effect else \
             ", no effect learned (too little history)"
         st.write(f"{event.label} {event.dates}, {event.direction}/{event.magnitude}, confirmed by "
                  f"{event.decided_by}{effect}. \"{event.rationale}\"")
