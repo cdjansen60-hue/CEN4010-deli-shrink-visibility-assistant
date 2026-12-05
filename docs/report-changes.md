@@ -266,3 +266,16 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
   | Change | Reason | Effect on the design |
   |---|---|---|
   | The dashboard opens on an overview of every lot with its projection; a run stores a projection for every lot, not only flagged ones | A manager deciding on orders needs to see all lots with stock, what will sell and what will be left, not only the flagged ones. | 7.3 (lot_projection, C7, I5), FR-5, FR-6, FR-8. Flags are unchanged. |
+
+## R15. The manager can pick the event's day or days on a calendar
+
+- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Why:** Caleb asked for a calendar on the Notes and events tab that shows the events on each day and lets the manager select a day to enter an event instead of typing the date. The tab now opens on a month grid marking each day that has a confirmed event, an event waiting for a decision, or a holiday. Selecting a day (or a first and last day) shows what is on it and puts the dates into the manager's note, for example "Home game. (event date: 2026-11-20)". Because the dates become part of the note text, the request to the interpreter is unchanged (I2: note text and today's date only) and so is the confirmation gate: the interpreter still only proposes, and the manager still confirms. A picked day outside the interpreter's window (yesterday to 14 days ahead) is refused before anything is saved. The mock interpreter now honors a date written YYYY-MM-DD, and the language model's instructions say to use one exactly.
+- **Where:** Section 7.4, flow 2, first sentence.
+- **Current text:** "**Events.** The manager types a note in C7, C3 proposes a structured candidate, and the manager confirms, edits, or rejects it."
+- **New text:** "**Events.** The manager types a note in C7, and may pick the event's day or days on a calendar, which writes the dates into the note. C3 proposes a structured candidate, and the manager confirms, edits, or rejects it."
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | The manager can pick the event's day or days on a calendar, which writes the dates into the note | Typing a date into a note is slow and error-prone, and the calendar also shows what is already on each day. | 7.4 (flow 2), C7, FR-3. I2 and the confirmation gate (K2) are unchanged. |

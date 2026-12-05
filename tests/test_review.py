@@ -481,7 +481,7 @@ def test_a_failed_refresh_keeps_the_last_good_results_and_releases_the_lock(stor
 # ------------------------------------------------------------------ no connection to anything (E7)
 ALLOWED_IMPORTS = {"__future__", "argparse", "ast", "datetime", "dataclasses", "getpass", "hashlib",
                    "hmac", "json", "os", "pathlib", "re", "sqlite3", "typing", "yaml", "src",
-                   "streamlit", "dotenv", "collections", "itertools", "html", "textwrap"}
+                   "streamlit", "dotenv", "collections", "itertools", "html", "textwrap", "calendar"}
 
 
 def imported_modules(path):
