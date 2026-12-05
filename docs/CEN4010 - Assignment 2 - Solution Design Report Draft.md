@@ -215,7 +215,7 @@ Initial values are starting points to tune against the prototype backtest.
 | NFR-4 | Privacy / Security | Access shall be limited to authenticated staff and managers assigned to the store and department, and employee identifiers in scan records shall be dropped at ingestion and shall not appear in forecasts or reports. |
 | NFR-5 | Retained Human Authority | The system shall not execute an order, rotation, discard, or markdown, and markdown shall never be suggested. |
 | NFR-6 | AI-Assisted Operating Context | Every model output and event interpretation shall be a tier-2 candidate, only manager-confirmed events shall enter the forecast, each run shall record the model version, training window, and inputs, and only event-note text shall be sent to an external model. |
-| NFR-7 | Reliability | When a daily run fails, the system shall show the last successful results with a banner stating their age, and shall not present stale results as current. |
+| NFR-7 | Reliability | When a daily run fails, or finds no new sales data, the system shall show the last successful results with a banner stating their age, and shall not present stale results as current. |
 | NFR-8 | Forecast Quality | On a held-out synthetic backtest, the forecast's mean absolute error shall be no higher than the trailing same-weekday baseline's, reported side by side. If it is higher, the baseline shall be used. |
 | NFR-9 | Review Status | Every flag shall display its current status (open, reviewed, dismissed, or expired) and, once reviewed or dismissed, who changed it and when. |
 
@@ -312,7 +312,7 @@ Allowed interactions: components exchange records through C2. The arrows into C7
 - **Event features.** A confirmed event adds its type, direction, and magnitude to the forecast features for its dates, and for the day before it starts. The model learns the size of each effect from comparable past events in the history. An event counts only from the day a manager confirmed it, in a forecast, in training and in the backtest, so none of them uses a confirmation that did not yet exist.
 - **Flag decision.** A lot is flagged on the 50th-percentile projection. The low and high values come from the 90th and 10th percentile demand and are shown as a range. Each day's percentile is used on its own, so the range is approximate and is not an exact 80% interval for the lot's total unsold quantity.
 
-**Control logic, daily run.** (1) Ingest and validate. (2) Interpret any pending notes. (3) Forecast, using the baseline if the model service fails. (4) Run the risk engine. (5) Publish to the dashboard. Weekly, after the daily run: (6) calibrate against discards, backtest the model against the baseline, and detect recurring patterns. Each stage records its status. A failed stage stops the stages that depend on it, and the dashboard then shows the last good results with their age.
+**Control logic, daily run.** (1) Ingest and validate. (2) Interpret any pending notes. (3) Forecast, using the baseline if the model service fails. (4) Run the risk engine. (5) Publish to the dashboard. Weekly, after the daily run: (6) calibrate against discards, backtest the model against the baseline, and detect recurring patterns. Each stage records its status. A failed stage stops the stages that depend on it, and the dashboard then shows the last good results with their age. A missing or rejected sales file stops the run, since the as-of date cannot move forward; a failed note interpretation does not, since only confirmed events reach the forecast; and a failed weekly calibration leaves the day's flags current and is reported on its own.
 
 **Error and exception handling.** Data-handling conditions (missing sales, missing expiration date, unmatched discards, short history, and unavailable context signals) follow the rules in Section 4.2. The service-level conditions are:
 
@@ -322,7 +322,7 @@ Allowed interactions: components exchange records through C2. The arrows into C7
 | Row invalid or unmatched | Exception queue, record not used. |
 | Interpreter returns invalid output | One retry, then exception and a request to rewrite the note. |
 | Model service fails or loses to the baseline in the backtest | Use the baseline forecast and label it. |
-| Daily run fails | Last successful results with a banner showing their age. |
+| Daily run fails, or no new sales data arrives | Last successful results with a banner showing their age, the stage that failed, and why. |
 
 ### 7.4 How Information Moves
 
@@ -462,3 +462,4 @@ I used Claude as an assistant for problem selection, drafting, and consistency c
 | The manager can pick the event's day or days on a calendar, which writes the dates into the note | Typing a date into a note is slow and error-prone, and the calendar also shows what is already on each day. | 7.4 (flow 2), C7, FR-3. I2 and the confirmation gate (K2) are unchanged. |
 | The dashboard opens on an overview of every lot with its projection; a run stores a projection for every lot, not only flagged ones | A manager deciding on orders needs to see all lots with stock, what will sell and what will be left, not only the flagged ones. | 7.3 (lot_projection, C7, I5), FR-5, FR-6, FR-8. Flags are unchanged. |
 | Calibration uses the projection shown 3 days before each lot expired; a recurring pattern needs discards of at least one unit and 10% of the week's receipts three weeks running | A projection made on the expiration day proves nothing, and any-discard-at-all flagged about a third of the items every few weeks. | FR-10, 4.2 (Discard validation), 2.10, C6, E8. |
+| Results are stale when a daily run fails or finds no new sales data; a failed calibration does not make the flags stale | A day without new data would otherwise show old results as current, and the weekly report runs after the flags are written. | NFR-7, 7.3 (control logic, error table), C6, C7, E9. |

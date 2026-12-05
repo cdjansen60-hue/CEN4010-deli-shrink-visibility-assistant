@@ -305,7 +305,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R17. When results count as stale, and the one daily command
 
-- **Status:** Proposed (drafted 2026-12-05; needs Caleb's yes)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** Step 8 (decisions D1, D2 and D4 in `docs/step8-failure-performance-design-draft.md`, accepted 2026-12-05). NFR-7 names only a failed run, but the error table already shows the stale banner when a file is missing "if no valid data arrived", and a day with no new sales would otherwise show yesterday's results as current. The prototype treats both as stale. A failed weekly calibration runs after the flags are written, so it does not make them stale; the page says only that the weekly report was not updated. The control logic's stages are now one command, `python -m src.pipeline`, which records each stage in the run log; the dashboard's Refresh is logged the same way. A daily run over 500 generated items took about a minute on the development laptop (E11).
 - **Where and what (three edits and an Appendix B row):**
 
