@@ -12,7 +12,6 @@ import datetime as dt
 import html
 import os
 
-import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
@@ -250,7 +249,7 @@ def render_flags(connection, access_config, user, is_manager, compare):
         st.write(f"**{len(flags.rows)} flags**, soonest expiration first.")
         st.caption(LEGEND)
     if flags.rows:
-        st.dataframe(styled_flags(flag_table(flags.rows)), hide_index=True, width="stretch",
+        st.dataframe(flag_table(flags.rows), hide_index=True, width="stretch",
                      column_config=FLAG_COLUMNS, height=table_height(len(flags.rows)))
     else:
         st.write("No flags match.")
@@ -266,22 +265,11 @@ def render_flags(connection, access_config, user, is_manager, compare):
                            flags.header)
 
 
-OPEN_ROW_COLOR = "#fff3c4"         # a pale yellow: open flags still need a manager's review
-
-
-def styled_flags(table):
-    """The flag table with open flags' rows tinted yellow, the calendar's "waiting" color."""
-    frame = pd.DataFrame(table)
-    return frame.style.apply(
-        lambda row: [f"background-color: {OPEN_ROW_COLOR}" if row["Status"] == "open" else ""]
-        * len(row), axis=1)
-
-
 def reason_box(reason):
     """The flag's reason, set apart from the text around it."""
-    st.markdown(f"<div style='font-size:1.15rem;font-weight:600;background:{OPEN_ROW_COLOR};"
-                f"border-left:6px solid {YELLOW};padding:8px 14px;margin:4px 0 10px;"
-                f"border-radius:4px'>{html.escape(reason)}</div>", unsafe_allow_html=True)
+    st.markdown(f"<div style='font-size:1.15rem;font-weight:600;border:1px solid #bbb;"
+                f"padding:8px 14px;margin:4px 0 10px;border-radius:6px'>"
+                f"{html.escape(reason)}</div>", unsafe_allow_html=True)
 
 
 def render_flag_detail(connection, access_config, user, is_manager, row, compare, header):
@@ -564,7 +552,9 @@ def render_notes(connection, access_config, config, user, is_manager, interprete
                    "rule-based stand-in, not a language model. It recognizes only these words, "
                    "as whole words: " + mock_keyword_text() + ". A note also needs a day: pick "
                    "one on the calendar, or write a weekday, \"today\", \"tomorrow\" or \"this "
-                   "weekend\". Words like \"might\" or \"not sure\" make it not an event.")
+                   "weekend\". Words like \"might\" or \"not sure\" make it not an event. To have notes read by a "
+                   "language model instead, copy .env.example to .env, put an Anthropic API key in "
+                   "ANTHROPIC_API_KEY, and restart the dashboard.")
     else:
         st.caption(f"Notes are read by {interpreter.label()}. Only the note text and the data's "
                    "date are sent.")

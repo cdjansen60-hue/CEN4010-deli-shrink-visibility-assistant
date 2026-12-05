@@ -583,42 +583,10 @@ def test_event_text_from_a_note_is_escaped_so_it_cannot_inject_markup(world):
 
 
 # ------------------------------------------------------------------ flag highlights, refresh colors, mock help
-def tinted_rows(page):
-    """Row numbers of the flag table whose cells are tinted the open-flag yellow."""
-    frame = next(d for d in page.dataframe if "Priority" in d.value.columns)
-    styles = frame.proto.arrow_data.styler.styles
-    rows = set()
-    for rule in styles.split("}"):
-        if "#fff3c4" in rule:
-            rows |= {int(cell.split("_row")[1].split("_")[0]) for cell in rule.split("{")[0].split(",")}
-    return rows
-
-
-def test_open_flags_are_tinted_yellow_and_reviewed_ones_are_not(world):
-    page = start(world, "maria")
-    assert tinted_rows(page) == {0, 1}                                    # both flags start open
-    button(page, "Mark reviewed").click()                                 # the first flag, T1
-    page.run()
-    frame = table(page)
-    assert list(frame["Status"]) == ["reviewed", "open"]
-    assert tinted_rows(page) == {1}
-
-
-def test_the_open_flag_tint_follows_the_status_column_not_the_position(world):
-    page = start(world, "maria")
-    flag_id = one(world, "SELECT id FROM flag WHERE line_id = 'S1' AND run_id = 1")[0]
-    from src.review import review_flag
-    from src.access import authenticate as sign_in
-    review_flag(world, ACCESS, sign_in(world, ACCESS, "maria", PASSWORD), flag_id, "dismissed", "x")
-    world.commit()
-    page.run()
-    assert list(table(page)["Status"]) == ["open", "dismissed"] and tinted_rows(page) == {0}
-
-
-def test_the_open_flags_reason_is_set_apart_in_a_highlighted_box(world):
+def test_the_flags_reason_is_set_apart_in_a_box_without_a_color(world):
     page = start(world, "maria")
     boxes = [v for v in raw_markdown(page) if "font-size:1.15rem" in v]
-    assert len(boxes) == 1 and "background:#fff3c4" in boxes[0] and "border-left:6px solid" in boxes[0]
+    assert len(boxes) == 1 and "border:1px solid" in boxes[0] and "background" not in boxes[0]
     assert readable(boxes[0]) == table(page)["Reason"][0]                 # the flag that is open by default
 
 
@@ -641,6 +609,13 @@ def test_the_mock_warning_lists_the_words_the_mock_recognizes(world):
         assert all(word in warning for word in words)
     assert "severe weather: storm, ice" in warning and "home game: game, playoff" in warning
     assert "pick one on the calendar" in warning and '"not sure"' in warning
+    assert warning.endswith("put an Anthropic API key in ANTHROPIC_API_KEY, and restart the dashboard.")
+    assert ".env.example" in warning
+
+
+def test_the_flag_table_has_no_row_coloring(world):
+    frame = next(d for d in start(world, "maria").dataframe if "Priority" in d.value.columns)
+    assert not frame.proto.arrow_data.styler.styles
 
 
 def test_mock_keywords_are_read_from_the_mocks_own_rules():
