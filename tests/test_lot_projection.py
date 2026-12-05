@@ -31,6 +31,9 @@ def test_a_baseline_run_stores_every_open_lot_with_why_it_has_no_projection(stor
     assert s1[1:] == ("ITM1", str(day(61)), 5, pytest.approx(12.0), pytest.approx(4.0), None, None,
                       "projected", 1, "baseline")
     assert (t1[3], t1[8], t1[9]) == (4, "projected", 1) and t1[5] == pytest.approx(6.0)
+    assert one(store, "SELECT threshold FROM lot_projection WHERE line_id = 'S1'")[0] == pytest.approx(1.2)
+    assert one(store, "SELECT threshold FROM lot_projection WHERE line_id = 'T1'")[0] == pytest.approx(1.0)
+    assert one(store, "SELECT threshold FROM lot_projection WHERE line_id = 'S1B'")[0] is None
     assert rows["S1B"][8:10] == ("beyond_horizon", 0) and rows["S1B"][4] == pytest.approx(20.0)
     assert rows["S1B"][5] is None and rows["S1B"][3] == 64                 # expires after the horizon
     for undated in ("BASE", "BASE2"):

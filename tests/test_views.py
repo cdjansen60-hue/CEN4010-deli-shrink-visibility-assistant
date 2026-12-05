@@ -8,7 +8,7 @@ from src.interpreter import MockInterpreter
 from src.review import (decide_event, record_action, resolve_exception, review_flag, submit_note)
 from src.risk import run_risk
 from src import views
-from src.views import (COMPARE_WEEK, Shown, action_log, comparison_run, exceptions_view, flag_basis,
+from src.views import (COMPARE_WEEK, Shown, overview, action_log, comparison_run, exceptions_view, flag_basis,
                        flag_list, notes_view, numbers_without_a_tier, num_text, observed, projected, reason_text, signed_text,
                        run_header)
 from tests.dashboard_data import (ACCESS, AS_OF, PASSWORD, Model, build_store,
@@ -354,6 +354,141 @@ def test_an_unknown_flag_has_no_basis(store):
     assert flag_basis(store, 999) is None
 
 
+# ------------------------------------------------------------------ the overview of every lot
+def overview_by_lot(view):
+    return {row.line_id: row for row in view.rows}
+
+
+def test_the_overview_lists_every_lot_soonest_first_with_why_some_have_no_projection(store):
+    run_risk(store, CONFIG)
+    view = overview(store)
+    assert [row.line_id for row in view.rows] == ["T1", "S1", "S1B", "BASE2", "BASE"]
+    assert (view.lots, view.flagged, view.not_evaluated) == (5, 2, 3)
+    assert view.header.forecast_source == "baseline"
+    rows = overview_by_lot(view)
+    t1, s1 = rows["T1"], rows["S1"]
+    assert (t1.item_description, t1.expiration_date, t1.days_to_expiration.text) == (
+        "Roast beef", day(60), "4 days")
+    assert is_shown(t1.estimated_stock, 10.0) and is_shown(t1.unsold, 6.0)
+    assert is_shown(t1.will_sell, 4.0)                       # 10 on hand, 6 left over, so 4 sell
+    assert (t1.status, t1.flagged, t1.flag_status) == ("Flagged (priority 1)", True, "open")
+    assert (s1.status, s1.low, s1.high) == ("Flagged (priority 2)", None, None)
+    assert t1.flag_id is not None and rows["S1B"].flag_id is None
+    far = rows["S1B"]
+    assert far.status == "Not yet evaluated: expires after the forecast window"
+    assert (far.unsold, far.will_sell, far.low) == (None, None, None)
+    assert is_shown(far.estimated_stock, 20.0) and far.days_to_expiration.text == "64 days"
+    for undated in ("BASE", "BASE2"):
+        assert rows[undated].status == "No expiration date: not evaluated"
+        assert rows[undated].expiration_date is None and rows[undated].days_to_expiration is None
+
+
+def test_a_lot_below_the_flag_threshold_still_shows_its_projection(store, monkeypatch):
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 3.0})            # T1 sells out
+    t1 = overview_by_lot(overview(store))["T1"]
+    assert t1.status == "OK: under its flag threshold of 1.0 lb" and not t1.flagged and t1.flag_id is None
+    assert is_shown(t1.unsold, 0.0) and is_shown(t1.will_sell, 10.0)
+    assert t1.low is not None and t1.high is not None             # the model's range is kept
+
+
+def test_the_status_of_an_unflagged_lot_names_its_own_threshold(store, monkeypatch):
+    # The threshold is the larger of one selling unit and 10% of what the lot received, so two lots
+    # with about the same amount left can differ: 1.0 lb is under it for a 10 lb lot, and a 200 ct
+    # lot's threshold is 20 ct.
+    store.execute("UPDATE item SET selling_unit = 'ct' WHERE item_id = 'ITM2'")
+    store.execute("UPDATE lot SET received_qty = 200 WHERE line_id = 'T1'")
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 2.4, "ITM2": 49.0})           # S1: 0 left; T1: 200 - 196 = 4
+    rows = overview_by_lot(overview(store))
+    assert rows["S1"].status == "OK: under its flag threshold of 1.2 lb"
+    assert rows["T1"].status == "OK: under its flag threshold of 20 ct"
+
+
+def test_what_will_sell_and_what_is_left_always_add_up_to_what_is_on_hand(store, monkeypatch):
+    run_with(monkeypatch, store, {"ITM1": 1.2, "ITM2": 1.7})
+    projected_rows = [r for r in overview(store).rows if r.unsold is not None]
+    assert len(projected_rows) == 2
+    for row in projected_rows:
+        assert row.will_sell.value + row.unsold.value == pytest.approx(row.estimated_stock.value)
+        assert row.will_sell.tier == row.unsold.tier == 2
+
+
+def test_the_overview_says_when_a_flag_has_been_reviewed_or_dismissed(store, monkeypatch):
+    run_with(monkeypatch, store, {"ITM1": 1.2, "ITM2": 1.0})
+    user = manager(store)
+    rows = overview_by_lot(overview(store))
+    review_flag(store, ACCESS, user, rows["S1"].flag_id, "reviewed")
+    review_flag(store, ACCESS, user, rows["T1"].flag_id, "dismissed", "Handled by hand.")
+    after = overview_by_lot(overview(store))
+    assert after["S1"].status == "Flagged (priority 2), reviewed"
+    assert after["T1"].status == "Flagged (priority 1), dismissed"
+
+
+def test_the_overview_shows_the_change_since_the_previous_run(store, monkeypatch):
+    run_with(monkeypatch, store, {"ITM1": 1.2, "ITM2": 3.0})            # S1 6.0 left; T1 0 left
+    store.execute("INSERT INTO lot VALUES ('N1', 'ITM2', 4, ?, ?, 1)", (str(day(56)), str(day(59))))
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})            # S1 2.0; T1 6.0; N1 new
+    view = overview(store)
+    assert view.lots == 6 and len(view.rows) == 6                       # one row per lot, not per run
+    rows = overview_by_lot(view)
+    assert (rows["S1"].change.kind, rows["S1"].change.delta.value) == ("Better", pytest.approx(-4.0))
+    assert rows["T1"].change.kind == "Worse"                            # 0 before, though unflagged
+    assert is_shown(rows["T1"].change.previous, 0.0)
+    assert rows["N1"].change.kind == "New"
+    assert rows["S1B"].change is None and rows["BASE"].change is None   # nothing projected to compare
+
+
+def test_a_lot_that_had_no_projection_last_time_is_new_not_an_error(store, monkeypatch):
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
+    store.execute("UPDATE lot_projection SET status = 'no_forecast', projected_unsold = NULL, "
+                  "projected_unsold_low = NULL, projected_unsold_high = NULL WHERE line_id = 'T1'")
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
+    assert overview_by_lot(overview(store))["T1"].change.kind == "New"
+
+
+def test_the_overview_has_no_change_without_an_earlier_run(store):
+    run_risk(store, CONFIG)
+    assert all(row.change is None for row in overview(store).rows)
+
+
+def test_the_overview_compares_with_the_run_nearest_a_week_earlier_on_request(store, monkeypatch):
+    run_with(monkeypatch, store, {"ITM1": 1.2, "ITM2": 1.0})
+    store.execute("UPDATE run SET as_of = ? WHERE id = 1", (str(day(49)),))
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
+    store.execute("UPDATE run SET as_of = ? WHERE id = 2", (str(day(55)),))
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 1.6, "ITM2": 1.0})
+    assert is_shown(overview_by_lot(overview(store))["S1"].change.previous, 2.0)
+    assert is_shown(overview_by_lot(overview(store, COMPARE_WEEK))["S1"].change.previous, 6.0)
+
+
+def test_the_other_reasons_for_no_projection_read_plainly(store):
+    run_risk(store, CONFIG)
+    store.execute("UPDATE lot_projection SET status = 'suppressed' WHERE line_id = 'S1'")
+    store.execute("UPDATE lot_projection SET status = 'no_forecast', projected_unsold = NULL "
+                  "WHERE line_id = 'T1'")
+    store.commit()
+    rows = overview_by_lot(overview(store))
+    assert rows["S1"].status == "Not flagged: recent sales data is missing"
+    assert rows["T1"].status == "Not enough sales history to project"
+    assert rows["T1"].unsold is None and rows["T1"].will_sell is None
+
+
+def test_a_count_item_shows_whole_numbers_on_the_overview(store, monkeypatch):
+    store.execute("UPDATE item SET selling_unit = 'ct' WHERE item_id = 'ITM2'")
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.35})           # T1: 10 - 4 x 1.35 = 4.6
+    t1 = overview_by_lot(overview(store))["T1"]
+    assert (t1.estimated_stock.text, t1.unsold.text, t1.will_sell.text) == ("10 ct", "5 ct", "5 ct")
+    assert (t1.low.text, t1.high.text) == ("4 ct", "6 ct")             # 3.52 and 5.68 round to 4 and 6
+
+
+def test_no_run_means_no_overview(store):
+    assert overview(store) is None
+
+
 # ------------------------------------------------------------------ notes
 def test_notes_show_the_mock_label_effects_and_what_a_manager_edited(store, monkeypatch):
     run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
@@ -430,6 +565,7 @@ def test_every_number_in_every_view_carries_its_tier(store, monkeypatch):
     review_flag(store, ACCESS, user, flag_id, "reviewed")
     record_action(store, ACCESS, user, flag_id, "other", "Talked to the buyer.")
     views = [flag_list(store), flag_list(store, compare=COMPARE_WEEK), run_header(store),
+             overview(store), overview(store, COMPARE_WEEK),
              notes_view(store), exceptions_view(store), action_log(store)]
     views += [flag_basis(store, row.flag_id) for row in flag_list(store).rows]
     assert all(numbers_without_a_tier(view) == [] for view in views)
@@ -470,4 +606,5 @@ def test_building_the_views_changes_nothing_in_the_database(store, monkeypatch):
         for row in view.rows:
             flag_basis(store, row.flag_id, compare)
     notes_view(store), exceptions_view(store), action_log(store), run_header(store)
+    overview(store), overview(store, COMPARE_WEEK)
     assert dump(store) == before

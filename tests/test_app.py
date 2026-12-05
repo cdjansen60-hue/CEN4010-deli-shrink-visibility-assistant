@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 from src.access import authenticate
 from src.risk import run_risk
 from tests.dashboard_data import ACCESS, PASSWORD, Model, build_store, one, use_model
-from tests.risk_data import CONFIG
+from tests.risk_data import CONFIG, day
 
 APP = str(Path(__file__).resolve().parent.parent / "app.py")
 
@@ -48,8 +48,18 @@ def texts(page):
     return "\n".join(out)
 
 
+def frames(page):
+    return [element.value for element in page.dataframe]
+
+
 def table(page):
-    return page.dataframe[0].value
+    """The flags table (it has a Priority column)."""
+    return next(frame for frame in frames(page) if "Priority" in frame.columns)
+
+
+def overview_table(page):
+    """The landing page's table of every lot."""
+    return next(frame for frame in frames(page) if "Will sell (projected)" in frame.columns)
 
 
 # ------------------------------------------------------------------ signed out
@@ -87,7 +97,8 @@ def test_a_correct_sign_in_opens_the_page(world):
     page.text_input[1].set_value(PASSWORD)
     button(page, "Sign in").click()
     page.run()
-    assert [t.label for t in page.tabs] == ["Flags", "Notes and events", "Exceptions", "Action log", "Reports"]
+    assert [t.label for t in page.tabs] == ["Overview", "Flags", "Notes and events", "Exceptions",
+                                            "Action log", "Reports"]
     assert "Maria Lopez" in texts(page)
 
 
@@ -131,6 +142,53 @@ def test_a_flags_basis_shows_all_four_items_with_their_tiers(world):
         assert heading in text
     assert "recorded (tier 1)" in text and "projected (tier 2)" in text
     assert "oldest expiration first" in text
+
+
+# ------------------------------------------------------------------ the landing page
+def test_the_landing_page_lists_every_lot_soonest_first_with_what_will_sell_and_what_is_left(world):
+    page = start(world, "maria")
+    assert page.tabs[0].label == "Overview"
+    frame = overview_table(page)
+    assert list(frame["Lot"]) == ["T1", "S1", "S1B", "BASE2", "BASE"]
+    assert list(frame["Expires"])[:2] == [f"{day(60)} (4 days)", f"{day(61)} (5 days)"]
+    assert frame["Expires"][3] == "none recorded"
+    assert list(frame["On hand (est.)"])[:3] == ["10.0 lb", "12.0 lb", "20.0 lb"]
+    assert list(frame["Will sell (projected)"])[:2] == ["4.0 lb", "10.0 lb"]     # on hand less left over
+    assert frame["Unsold at expiry (projected)"][0].startswith("6.0 lb (")
+    assert frame["Unsold at expiry (projected)"][1].startswith("2.0 lb (0.0 to 4.0 lb)")
+    assert frame["Status"][0] == "Flagged (priority 1)"
+    assert frame["Status"][2] == "Not yet evaluated: expires after the forecast window"
+    assert frame["Will sell (projected)"][2] == "" and frame["Status"][4] == "No expiration date: not evaluated"
+    assert not [c for c in frame.columns if "tier" in c]
+    assert "5 lots with stock: **2 flagged**, 3 not projected" in texts(page)
+
+
+def test_the_overview_can_show_only_flagged_or_only_unflagged_lots(world):
+    page = start(world, "maria")
+    show = next(s for s in page.selectbox if s.label == "Show")
+    show.select("Flagged only")
+    page.run()
+    assert list(overview_table(page)["Lot"]) == ["T1", "S1"]
+    next(s for s in page.selectbox if s.label == "Show").select("Not flagged")
+    page.run()
+    assert list(overview_table(page)["Lot"]) == ["S1B", "BASE2", "BASE"]
+
+
+def test_the_run_header_and_comparison_sit_above_the_tabs_and_apply_to_both_tables(world):
+    page = start(world, "maria")
+    assert [s.label for s in page.selectbox][0] == "Compare with"
+    assert "Run 1" in texts(page) and "No earlier run to compare with." in texts(page)
+    run_risk(world, CONFIG)
+    world.commit()
+    page.run()
+    assert "Compared with run 1" in texts(page)
+    assert list(overview_table(page)["Change"])[:2] == ["Unchanged (6.0 lb)", "Unchanged (2.0 lb)"]
+    assert list(table(page)["Change"]) == ["Unchanged (6.0 lb)", "Unchanged (2.0 lb)"]
+
+
+def test_staff_see_the_landing_page_too(world):
+    page = start(world, "sam")
+    assert list(overview_table(page)["Lot"])[:2] == ["T1", "S1"]
 
 
 # ------------------------------------------------------------------ staff

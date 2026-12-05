@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS lot_projection (
     projected_unsold      REAL,
     projected_unsold_low  REAL,
     projected_unsold_high REAL,
+    threshold             REAL,       -- the flag threshold for this lot, when it was projected
     status                TEXT NOT NULL CHECK (status IN
                           ('projected', 'suppressed', 'beyond_horizon', 'no_expiration', 'no_forecast')),
     flagged               INTEGER NOT NULL DEFAULT 0 CHECK (flagged IN (0, 1)),

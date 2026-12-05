@@ -133,6 +133,35 @@ class FlagRow:
 
 
 @dataclass(frozen=True)
+class OverviewRow:
+    """One lot with stock, flagged or not, for the landing page."""
+    item_id: str
+    item_description: str
+    line_id: str
+    expiration_date: dt.date | None
+    days_to_expiration: Shown | None
+    estimated_stock: Shown
+    will_sell: Shown | None              # estimated stock less what is projected to be left
+    unsold: Shown | None
+    low: Shown | None
+    high: Shown | None
+    status: str                          # one line saying what the run could say about the lot
+    flagged: bool
+    flag_id: int | None
+    flag_status: str | None
+    change: Change | None
+
+
+@dataclass(frozen=True)
+class Overview:
+    header: RunHeader
+    rows: tuple
+    lots: int
+    flagged: int
+    not_evaluated: int
+
+
+@dataclass(frozen=True)
 class ClearedFlag:
     item_id: str
     item_description: str
@@ -529,6 +558,68 @@ def flag_list(connection, compare=COMPARE_PREVIOUS, statuses=None):
     return FlagList(header, rows, _cleared(connection, header.run_id, header.as_of, previous))
 
 
+# ------------------------------------------------------------------ the overview of every lot
+NOT_PROJECTED = {
+    "beyond_horizon": "Not yet evaluated: expires after the forecast window",
+    "no_expiration": "No expiration date: not evaluated",
+    "no_forecast": "Not enough sales history to project",
+}
+
+
+def _overview_status(status, flagged, rank, flag_status, threshold, unit):
+    if status == "projected":
+        if not flagged:
+            return f"OK: under its flag threshold of {qty_text(threshold, unit)}"
+        text = f"Flagged (priority {rank})"
+        return text if flag_status in (None, "open") else f"{text}, {flag_status}"
+    if status == "suppressed":
+        return "Not flagged: recent sales data is missing"
+    return NOT_PROJECTED[status]
+
+
+def overview(connection, compare=COMPARE_PREVIOUS):
+    """Every lot with stock in the latest run, soonest expiration first, with what the run
+    projected for it (flagged or not), how that changed since the comparison run, and why a lot
+    has no projection when it has none."""
+    header = run_header(connection, None, compare)
+    if header is None:
+        return None
+    previous = {}
+    if header.previous_run_id:
+        previous = {row[0]: row[1] for row in connection.execute(
+            "SELECT line_id, projected_unsold FROM lot_projection "
+            "WHERE run_id = ? AND projected_unsold IS NOT NULL", (header.previous_run_id,))}
+    rows = []
+    query = ("SELECT lp.item_id, item.description, lp.line_id, lp.expiration_date, "
+             "lp.days_to_expiration, lp.estimated_stock, lp.projected_unsold, lp.projected_unsold_low, "
+             "lp.projected_unsold_high, lp.status, lp.flagged, item.selling_unit, flag.id, "
+             "flag.rank, flag.status, lp.threshold FROM lot_projection lp "
+             "JOIN item ON item.item_id = lp.item_id "
+             "LEFT JOIN flag ON flag.run_id = lp.run_id AND flag.line_id = lp.line_id "
+             "WHERE lp.run_id = ? ORDER BY lp.days_to_expiration IS NULL, lp.days_to_expiration, "
+             "item.description, lp.line_id")
+    for (item_id, description, line_id, expiration, days, stock, unsold, low, high, status, flagged,
+         unit, flag_id, rank, flag_status, threshold) in connection.execute(query,
+                                                                            (header.run_id,)):
+        change = None
+        if header.previous_run_id and unsold is not None:
+            change = _change(unsold, (previous[line_id],) if line_id in previous else None,
+                             header.previous_as_of, unit)
+        rows.append(OverviewRow(
+            item_id, description, line_id, _date(expiration),
+            observed(days, "days") if days is not None else None,
+            projected(stock, unit),
+            projected(max(stock - unsold, 0.0), unit) if unsold is not None else None,
+            projected(unsold, unit) if unsold is not None else None,
+            projected(low, unit) if low is not None else None,
+            projected(high, unit) if high is not None else None,
+            _overview_status(status, bool(flagged), rank, flag_status, threshold, unit),
+            bool(flagged), flag_id,
+            flag_status, change))
+    return Overview(header, tuple(rows), len(rows), sum(row.flagged for row in rows),
+                    sum(row.unsold is None for row in rows))
+
+
 # ------------------------------------------------------------------ a flag's basis (FR-7, E13)
 def _forecast_days(connection, run_id, item_id, as_of, expiration, unit):
     days = []
@@ -712,7 +803,7 @@ def numbers_without_a_tier(view):
     """Walk a view model and return the paths of numbers that are not wrapped in a Shown. Ids,
     ranks and counts are the only plain numbers a view may hold."""
     allowed = {"flag_id", "rank", "run_id", "previous_run_id", "candidate_id", "exception_id",
-               "items"}
+               "items", "lots", "flagged", "not_evaluated"}
     problems = []
 
     def walk(value, path):

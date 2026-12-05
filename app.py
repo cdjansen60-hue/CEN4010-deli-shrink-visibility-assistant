@@ -169,15 +169,68 @@ FLAG_COLUMNS = {
 }
 
 
-def render_flags(connection, access_config, user, is_manager):
-    left, right = st.columns([2, 3])
-    compare_name = left.selectbox("Compare with", list(COMPARISONS))
-    statuses = right.multiselect("Show flags that are", STATUSES, default=list(STATUSES))
-    flags = views.flag_list(connection, COMPARISONS[compare_name], set(statuses))
+def overview_table(rows):
+    def when(row):
+        if row.expiration_date is None:
+            return "none recorded"
+        return f"{row.expiration_date} ({row.days_to_expiration.text})"
+
+    return [{
+        "Item": row.item_description,
+        "Lot": row.line_id,
+        "Expires": when(row),
+        "On hand (est.)": row.estimated_stock.text,
+        "Will sell (projected)": row.will_sell.text if row.will_sell else "",
+        "Unsold at expiry (projected)": (row.unsold.text + spread_text(row.low, row.high)
+                                         if row.unsold else ""),
+        "Change": views.describe_change(row.change) if row.change else "",
+        "Status": row.status,
+    } for row in rows]
+
+
+OVERVIEW_COLUMNS = {
+    "Item": st.column_config.TextColumn("Item", width="medium"),
+    "Lot": st.column_config.TextColumn("Lot", width="small"),
+    "Expires": st.column_config.TextColumn("Expires", width="medium"),
+    "On hand (est.)": st.column_config.TextColumn("On hand (est.)", width="small"),
+    "Will sell (projected)": st.column_config.TextColumn(
+        "Will sell (projected)", width="small",
+        help="What is projected to sell before the lot expires: on hand less what is left over."),
+    "Unsold at expiry (projected)": st.column_config.TextColumn(
+        "Unsold at expiry (projected)", width="medium",
+        help="What is projected to be left when the lot expires, with the likely range. Flags are "
+             "decided on this number."),
+    "Change": st.column_config.TextColumn("Change", width="medium"),
+    "Status": st.column_config.TextColumn("Status", width="large"),
+}
+SHOW_OPTIONS = ("All lots", "Flagged only", "Not flagged")
+
+
+def render_overview(connection, compare):
+    summary = views.overview(connection, compare)
+    if summary is None:
+        st.info("No run yet. Run `python -m src.risk` or ask a manager to refresh.")
+        return
+    st.subheader("Everything on hand, soonest expiration first")
+    st.write(f"{summary.lots} lots with stock: **{summary.flagged} flagged**, "
+             f"{summary.not_evaluated} not projected (see Status). Flags are on the Flags tab.")
+    st.caption(LEGEND)
+    show = st.selectbox("Show", SHOW_OPTIONS)
+    rows = [row for row in summary.rows
+            if show == SHOW_OPTIONS[0] or (row.flagged == (show == SHOW_OPTIONS[1]))]
+    if rows:
+        st.dataframe(overview_table(rows), hide_index=True, width="stretch",
+                     column_config=OVERVIEW_COLUMNS)
+    else:
+        st.write("No lots match.")
+
+
+def render_flags(connection, access_config, user, is_manager, compare):
+    statuses = st.multiselect("Show flags that are", STATUSES, default=list(STATUSES))
+    flags = views.flag_list(connection, compare, set(statuses))
     if flags is None:
         st.info("No run yet. Run `python -m src.risk` or ask a manager to refresh.")
         return
-    render_run_header(flags.header)
     st.subheader(f"{len(flags.rows)} flags, soonest expiration first")
     st.caption(LEGEND)
     if flags.rows:
@@ -193,8 +246,8 @@ def render_flags(connection, access_config, user, is_manager):
     if flags.rows:
         labels = {f"{row.rank}. {row.item_description}, lot {row.line_id}": row for row in flags.rows}
         chosen = st.selectbox("Open a flag", list(labels))
-        render_flag_detail(connection, access_config, user, is_manager, labels[chosen],
-                           COMPARISONS[compare_name], flags.header)
+        render_flag_detail(connection, access_config, user, is_manager, labels[chosen], compare,
+                           flags.header)
 
 
 def render_flag_detail(connection, access_config, user, is_manager, row, compare, header):
@@ -429,10 +482,17 @@ def main():
         render_sidebar(connection, access_config, config, user, is_manager)
         st.title("Deli Shrink Visibility Assistant")
         show_flash()
-        flags_tab, notes_tab, exceptions_tab, log_tab, reports_tab = st.tabs(
-            ["Flags", "Notes and events", "Exceptions", "Action log", "Reports"])
+        compare_name = st.selectbox("Compare with", list(COMPARISONS))
+        compare = COMPARISONS[compare_name]
+        header = views.run_header(connection, None, compare)
+        if header is not None:
+            render_run_header(header)
+        overview_tab, flags_tab, notes_tab, exceptions_tab, log_tab, reports_tab = st.tabs(
+            ["Overview", "Flags", "Notes and events", "Exceptions", "Action log", "Reports"])
+        with overview_tab:
+            render_overview(connection, compare)
         with flags_tab:
-            render_flags(connection, access_config, user, is_manager)
+            render_flags(connection, access_config, user, is_manager, compare)
         with notes_tab:
             render_notes(connection, access_config, config, user, is_manager, interpreter)
         with exceptions_tab:

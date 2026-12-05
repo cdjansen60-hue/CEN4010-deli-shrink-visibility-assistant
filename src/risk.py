@@ -87,6 +87,7 @@ class LotRow:
     projected_unsold_high: float | None = None
     flagged: bool = False
     forecast_source: str = BASELINE
+    threshold: float | None = None
 
 
 @dataclass
@@ -225,7 +226,7 @@ def flag_item(item_id, item_stock, baseline, as_of, config, forecast=None, colle
                 item_id, projection.line_id, as_of + dt.timedelta(days=projection.days_to_expiration),
                 projection.days_to_expiration, projection.estimated_stock, "projected",
                 projection.projected_unsold, low.get(projection.line_id), high.get(projection.line_id),
-                is_flag, source))
+                is_flag, source, threshold))
         if is_flag:
             flags.append(Flag(item_id, projection.line_id, projection.days_to_expiration,
                               projection.estimated_stock, projection.projected_unsold,
@@ -359,12 +360,13 @@ def run_risk(connection, config, as_of=None):
         connection.executemany(
             "INSERT INTO lot_projection (run_id, line_id, item_id, expiration_date, "
             "days_to_expiration, estimated_stock, projected_unsold, projected_unsold_low, "
-            "projected_unsold_high, status, flagged, forecast_source) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "projected_unsold_high, threshold, status, flagged, forecast_source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(run_id, row.line_id, row.item_id,
               row.expiration_date.isoformat() if row.expiration_date else None,
               row.days_to_expiration, row.estimated_stock, row.projected_unsold,
-              row.projected_unsold_low, row.projected_unsold_high, row.status, int(row.flagged),
+              row.projected_unsold_low, row.projected_unsold_high, row.threshold, row.status,
+              int(row.flagged),
               row.forecast_source) for row in lot_rows])
         connection.executemany(
             "INSERT INTO forecast_effect (run_id, kind, ref, label, start_date, end_date, "
