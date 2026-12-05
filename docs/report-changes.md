@@ -75,8 +75,8 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
      - New: `| Context signals | Holidays, severe weather, local events | A public holiday calendar, plus manager-entered notes (severe weather is entered as an event note) | Public source; manager notes are new manual input. |`
 
   2. **Section 4, FR-3, first sentence of the requirement.**
-     - Current: "The system shall ingest holidays, weather forecasts, and manager event notes, and shall turn each manager note into a structured event candidate…"
-     - New: "The system shall ingest holidays and manager event notes (severe weather is entered as an event note), and shall turn each manager note into a structured event candidate…" (the rest of FR-3 is unchanged)
+     - Current: "The system shall ingest holidays, weather forecasts, and manager event notes, and shall turn each manager note into a structured event candidateâ€¦"
+     - New: "The system shall ingest holidays and manager event notes (severe weather is entered as an event note), and shall turn each manager note into a structured event candidateâ€¦" (the rest of FR-3 is unchanged)
 
   3. **Section 7.2, C1 row, "inputs" cell.**
      - Current: "Receiving, sales, discard files; weather and holiday feeds"
@@ -122,3 +122,60 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
   | Change | Reason | Effect on the design |
   |---|---|---|
   | Limitation added: the model learns an effect only from enough examples | The model pools items to learn effects and needs about 20 item-days per effect. | 2.10, FR-4, C4. |
+
+## R8. A note can be judged "not an event"
+
+- **Status:** Approved 2026-12-05 (reading copy not yet updated; real report not yet changed)
+- **Why:** I2 gives the interpreter no way to say that a note is not an event. In the generated notes 15 of 36 are not events (maintenance, staffing, deliveries) or are uncertain ("Might be a game this weekend, not sure."). If every note had to become a candidate, the manager would be asked to confirm "back door sticky" as some event, and an uncertain note could reach the forecast. With a "not an event" answer such a note creates no candidate and is kept with the interpreter's reason.
+- **Where and what (four edits and an Appendix B row):**
+
+  1. **Section 7.3, I2 row** (the interface table).
+     - Current: "Response must be JSON with event type (from a fixed list), start and end date, direction (higher or lower), magnitude (small, moderate, large), and a rationale of 200 characters or fewer."
+     - New: "Response must be JSON with event type (from a fixed list that includes "not an event"), start and end date, direction (higher or lower), magnitude (small, moderate, large), and a rationale of 200 characters or fewer. For "not an event" only the rationale is needed: no candidate is created, and the note is kept with the rationale."
+
+  2. **Section 4, FR-3, requirement text.**
+     - Current: "â€¦and shall turn each manager note into a structured event candidate that the forecast uses only after the manager confirms it."
+     - New: "â€¦and shall turn each manager note into a structured event candidate that the forecast uses only after the manager confirms it, or record that the note is not an event when it is not one or is too uncertain to call one."
+
+  3. **Section 4, FR-3, the validation question and the pass criterion.**
+     - Current question ending: "â€¦and does an invalid interpreter output produce an exception instead of a candidate?"
+     - New question ending: "â€¦does an invalid interpreter output produce an exception instead of a candidate, and does a note that is not an event produce no candidate?"
+     - Current criterion ending: "An invalid output becomes an exception and creates no candidate."
+     - New criterion ending: "An invalid output becomes an exception and creates no candidate. A note that is not an event creates no candidate."
+
+  4. **Section 8.2, E6.**
+     - Current: "On at least 30 labeled synthetic notes, report the schema-valid rate and the event-type accuracy. Initial targets are 95% and 85%. Invalid outputs become exceptions."
+     - New: "On at least 30 labeled synthetic notes, report the schema-valid rate and the event-type accuracy. A note that is not an event, or is uncertain, is answered correctly by "not an event". Initial targets are 95% and 85%. Invalid outputs become exceptions."
+
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | The interpreter can answer "not an event", which creates no candidate | Many manager notes are not events or are uncertain, and I2 had no way to say so. Without it, such notes would be put to the manager as candidates. | I2 (7.3), FR-3, E6. |
+
+## R9. An event is used only from the day it was confirmed
+
+- **Status:** Approved 2026-12-05 (reading copy not yet updated; real report not yet changed)
+- **Why:** A manager usually writes a note a day or two before an event. The forecast, its training data and the backtest must not use a confirmation that did not yet exist, or the backtest would look better than real operation. The prototype applies the rule everywhere: an event counts only for forecasts made on or after the day a manager confirmed it.
+- **Where:** Section 7.3, "Processing rules", the "Event features" bullet.
+- **Current text:** "**Event features.** A confirmed event adds its type, direction, and magnitude to the forecast features for its dates. The model learns the size of each effect from comparable past events in the history."
+- **New text:** "**Event features.** A confirmed event adds its type, direction, and magnitude to the forecast features for its dates, and for the day before it starts. The model learns the size of each effect from comparable past events in the history. An event counts only from the day a manager confirmed it, in a forecast, in training and in the backtest, so none of them uses a confirmation that did not yet exist."
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | An event is used only from the day it was confirmed, and also lifts the day before it starts | A forecast or backtest that used a later confirmation would overstate accuracy. Some events (a home game) also raise the day before. | 7.3 (Event features), C3, C4, E4, E5. |
+
+## R10. Two limitations about events and the interpreter
+
+- **Status:** Approved 2026-12-05 (reading copy not yet updated; real report not yet changed)
+- **Why:** Both follow from what the prototype measured. `python -m scripts.check_event_benefit` shows that on the default synthetic data confirmed events change nothing when they are known only at a Monday cutoff (forecasting the next two weeks), and cut the forecast error by about 9% when each is known the day before. And E6 can only be measured on notes I generated; with the mock interpreter its scores say nothing about a language model.
+- **Where:** Section 2.10, two new bullets directly after the "The model learns an effect only from enough examples" bullet.
+- **New bullets:**
+  - "- **Events help only after they are confirmed.** A note is usually written a day or two before an event, so a forecast made earlier, or an order already placed, does not include it. In the prototype's tests, confirmed events changed nothing for forecasts made on a Monday for the following two weeks, and reduced the forecast error by about 9% once each was known the day before."
+  - "- **Interpreter accuracy is measured only on synthetic notes.** The notes in E6 are ones I generated, and notes written by a real manager will be messier. With no API key the prototype uses a rule-based stand-in that the dashboard labels "Mock interpreter"; its scores show that the pipeline works and say nothing about how well a language model reads notes."
+- **Appendix B row:**
+
+  | Change | Reason | Effect on the design |
+  |---|---|---|
+  | Limitations added: events help only after confirmation; interpreter accuracy is measured on synthetic notes | Measured in the prototype: events known a day ahead help, events known only at a Monday cutoff do not, and the mock interpreter's scores are not evidence about a language model. | 2.10, FR-3, E5, E6. |
