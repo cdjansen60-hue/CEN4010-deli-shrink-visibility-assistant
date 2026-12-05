@@ -640,6 +640,58 @@ def render_exceptions(connection, access_config, user, is_manager):
                     st.rerun()
 
 
+CALIBRATION_NOTE = ("Discards are matched to projections by item and week only. A discard scan records "
+                    "no lot, no expiration date and no reason, so discards of every kind (expired, "
+                    "damaged) are counted, and no discard is tied to a lot.")
+
+
+def signed(shown):
+    return views.signed_text(shown.value, shown.unit) if shown is not None else "not projected"
+
+
+def calibration_table(week):
+    return [{"Item": row.item_description,
+             "Lots expired": row.lots_expired,
+             "Projected unsold (projected)": row.projected.text if row.projected else "not projected",
+             "Discarded (recorded)": row.discarded.text,
+             "Variance (projected)": signed(row.variance),
+             "Lots with a projection": f"{row.lots_projected} of {row.lots_expired}",
+             "Over threshold": "yes" if row.over else ""} for row in week.rows]
+
+
+def render_reports(connection):
+    report = views.calibration_report(connection)
+    st.subheader("Weekly calibration: projected unsold against discarded")
+    lead = report.lead_days
+    st.caption((f"Each lot's projection is the one shown {lead} days before it expired. " if lead else "")
+               + "Variance is discarded minus projected: positive means more was thrown out than "
+               "expected. " + CALIBRATION_NOTE)
+    if not report.weeks:
+        st.info("No week has been calibrated yet. A week is calibrated by the first run after it "
+                "ends (Monday to Sunday), starting with the first full week after the first run.")
+        return
+    st.markdown("**Recurring patterns** (an item over its weekly discard threshold, at least one "
+                "unit and 10% of that week's receipts, three or more weeks in a row)")
+    if not report.patterns:
+        st.write("No recurring pattern in the calibrated weeks.")
+    for pattern in report.patterns:
+        with st.expander(f"{pattern.item_description}: {pattern.weeks} weeks, {pattern.first_week} to "
+                         f"{pattern.last_day}, {pattern.total_discarded.text} discarded"):
+            st.dataframe([{"Scan": scan.scan_id, "Date": str(scan.discard_date),
+                           "Discarded (recorded)": scan.qty.text} for scan in pattern.scans],
+                         hide_index=True, width="stretch")
+    st.markdown("**Weeks**, newest first")
+    for index, week in enumerate(report.weeks):
+        totals = "; ".join(f"{unit}: projected {proj.text if proj else 'n/a'}, discarded {disc.text}"
+                           for unit, proj, disc in week.totals) or "nothing expired or discarded"
+        with st.expander(f"Week of {week.week_start} to {week.week_end}: {totals}", expanded=index == 0):
+            if week.rows:
+                st.dataframe(calibration_table(week), hide_index=True, width="stretch",
+                             height=table_height(len(week.rows), most=600))
+            else:
+                st.write("Nothing expired or was discarded this week.")
+
+
 def render_log(connection):
     entries = views.action_log(connection)
     if not entries:
@@ -700,7 +752,7 @@ def main():
         with log_tab:
             render_log(connection)
         with reports_tab:
-            st.write("Calibration and pattern reports arrive with step 7.")
+            render_reports(connection)
     finally:
         connection.close()
 

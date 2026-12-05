@@ -13,7 +13,7 @@ from src.db import connect
 
 ACCESS = AccessConfig("store-001", "deli")
 APP = str(Path(__file__).resolve().parent.parent / "app.py")
-SMALL = dict(n_items=12, weeks=26, seed=42)
+SMALL = dict(n_items=12, weeks=26, seed=42, history_weeks=0)     # history is tested on its own, below
 
 
 @pytest.fixture(scope="module")
@@ -177,7 +177,8 @@ def test_launch_starts_streamlit_on_the_demo_database(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(demo_setup.subprocess, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
     monkeypatch.setattr(demo_setup, "DEMO_FEEDS", tmp_path / "feeds")
-    monkeypatch.setattr(sys, "argv", ["demo_setup", "--db", str(db), "--items", "12", "--launch"])
+    monkeypatch.setattr(sys, "argv", ["demo_setup", "--db", str(db), "--items", "12", "--history-weeks", "0",
+                                      "--launch"])
     demo_setup.main()
     (args, kwargs), = calls
     assert args[0][1:4] == ["-m", "streamlit", "run"] and args[0][4].endswith("app.py")
@@ -189,7 +190,7 @@ def test_without_launch_nothing_is_started(tmp_path, monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(demo_setup.subprocess, "run", lambda *args, **kwargs: calls.append(args))
     monkeypatch.setattr(demo_setup, "DEMO_FEEDS", tmp_path / "feeds")
-    monkeypatch.setattr(sys, "argv", ["demo_setup", "--db", str(db), "--items", "12"])
+    monkeypatch.setattr(sys, "argv", ["demo_setup", "--db", str(db), "--items", "12", "--history-weeks", "0"])
     demo_setup.main()
     assert calls == [] and "Demo ready" in capsys.readouterr().out
 
@@ -201,3 +202,54 @@ def test_a_refused_rebuild_exits_with_a_message_and_starts_nothing(tmp_path, mon
     with pytest.raises(SystemExit, match="not a demo database"):
         demo_setup.main()
     assert real.exists()
+
+
+# ------------------------------------------------------------------ history for the calibration report
+@pytest.fixture(scope="module")
+def with_history(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("history")
+    db = folder / "demo.db"
+    summary = build_demo(db, folder / "feeds", log=lambda message: None, n_items=12, weeks=26, seed=42)
+    return db, summary
+
+
+def test_the_default_demo_runs_the_engine_daily_for_four_weeks_and_calibrates_them(with_history):
+    db, summary = with_history
+    days = [d for (d,) in rows(db, "SELECT as_of FROM run ORDER BY id")]
+    assert days[0] == "2026-10-18" and days[-1] == "2026-11-16" and len(days) == 30
+    assert days == sorted(days) and len(set(days)) == 30                      # one run a day, in order
+    weeks = [w for (w,) in rows(db, "SELECT week_start FROM calibration_week ORDER BY 1")]
+    assert weeks == ["2026-10-19", "2026-10-26", "2026-11-02", "2026-11-09"]
+    assert summary["calibrated_weeks"] == 4 and "4 completed weeks are calibrated" in describe(summary)
+
+
+def test_the_calibrated_weeks_compare_real_projections_with_the_discard_log(with_history):
+    db, _ = with_history
+    projected = rows(db, "SELECT COUNT(*) FROM calibration WHERE projected_qty IS NOT NULL "
+                         "AND week_start >= '2026-10-26'")[0][0]
+    assert projected > 0
+    for week, item, discarded in rows(db, "SELECT week_start, item_id, discarded_qty FROM calibration"):
+        logged = rows(db, "SELECT COALESCE(SUM(qty), 0) FROM discard WHERE item_id = ? AND discard_date "
+                          "BETWEEN ? AND date(?, '+6 days')", (item, week, week))[0][0]
+        assert discarded == pytest.approx(logged)                         # the report matches the log
+    bases = {b for (b,) in rows(db, "SELECT DISTINCT basis FROM calibration_lot WHERE week_start >= '2026-10-26'")}
+    assert "projected" in bases and "no_run" not in bases                 # full weeks are fully covered
+
+
+def test_a_quick_build_has_no_history_and_says_how_long_the_full_one_takes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(demo_setup, "DEMO_FEEDS", tmp_path / "feeds")
+    monkeypatch.setattr(demo_setup.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["demo_setup", "--db", str(tmp_path / "demo.db"), "--items", "12",
+                                      "--history-weeks", "0"])
+    demo_setup.main()
+    out = capsys.readouterr().out
+    assert "about two minutes" not in out and "0 completed weeks are calibrated" in out
+    assert "about two minutes" in demo_setup.__doc__ and "--history-weeks 0" in demo_setup.__doc__
+
+
+def test_a_full_build_warns_that_it_takes_about_two_minutes_before_starting(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(demo_setup, "build_demo", lambda *a, **k: (_ for _ in ()).throw(DemoError("stop")))
+    monkeypatch.setattr(sys, "argv", ["demo_setup", "--db", str(tmp_path / "demo.db")])
+    with pytest.raises(SystemExit):
+        demo_setup.main()
+    assert "This takes about two minutes" in capsys.readouterr().out

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from src.backtest import ensure_backtest
 from src.baseline import baseline_all
 from src.db import MODEL_FAILURE, connect, initialize, now_text, record_exception_once
+from src.calibration import calibrate
 from src.effects import compute_effects
 from src.forecast import (ModelUnavailable, load_inputs, train_model, training_cutoff,
                           without_events)
@@ -373,6 +374,7 @@ def run_risk(connection, config, as_of=None):
             "effect_pct, items, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(run_id, e.kind, e.ref, e.label, e.start_date.isoformat(), e.end_date.isoformat(),
               e.effect_pct, e.items, e.note) for e in effects])
+    calibrate(connection, as_of, config)      # weekly calibration of any newly completed week (C6)
     return RunResult(run_id, as_of, ranked, all_skipped, choice.source, choice.reason)
 
 

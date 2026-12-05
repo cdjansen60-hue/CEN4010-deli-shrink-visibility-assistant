@@ -11,7 +11,8 @@ CONFIG = PipelineConfig(baseline_weeks=4, min_history_weeks=4, horizon_cap_days=
                         model_max_iterations=100,
                         random_seed=42,
                         event_window_back_days=1, event_window_ahead_days=14, rationale_max_chars=200,
-                        interpreter_model="claude-opus-5-5")
+                        interpreter_model="claude-opus-5-5",
+                        calibration_lead_days=3, pattern_weeks=3, pattern_fraction=0.10)
 START = dt.date(2026, 6, 1)          # a Monday
 
 

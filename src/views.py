@@ -867,6 +867,96 @@ def day_detail(connection, day):
     return DayDetail(day, holidays, events, notes)
 
 
+# ------------------------------------------------------------------ weekly calibration (C6, FR-10, E8)
+@dataclass(frozen=True)
+class CalibrationRow:
+    item_id: str
+    item_description: str
+    lots_expired: int
+    lots_projected: int
+    projected: Shown | None              # tier 2: what the system expected to be left
+    discarded: Shown                     # tier 1: what was scanned as discarded
+    variance: Shown | None               # tier 2: discarded minus projected
+    over: bool                           # over the weekly discard threshold
+
+
+@dataclass(frozen=True)
+class CalibrationWeek:
+    week_start: dt.date
+    week_end: dt.date
+    rows: tuple
+    totals: tuple                        # (unit, projected Shown or None, discarded Shown), per unit
+
+
+@dataclass(frozen=True)
+class PatternScan:
+    scan_id: str
+    discard_date: dt.date
+    qty: Shown
+
+
+@dataclass(frozen=True)
+class PatternView:
+    item_id: str
+    item_description: str
+    first_week: dt.date
+    last_day: dt.date
+    weeks: int
+    total_discarded: Shown
+    scans: tuple
+
+
+@dataclass(frozen=True)
+class CalibrationReport:
+    weeks: tuple                         # newest first
+    patterns: tuple
+    lead_days: int | None
+
+
+def calibration_report(connection):
+    """The stored weekly calibration, newest week first, and the recurring patterns with the scans
+    behind them. Item level only: no discard is tied to a lot."""
+    units = dict(connection.execute("SELECT item_id, selling_unit FROM item"))
+    names = dict(connection.execute("SELECT item_id, description FROM item"))
+    by_week = {}
+    lead = None
+    for (week, item_id, projected_qty, discarded_qty, variance, over, lots_expired, lots_projected,
+         lead_days) in connection.execute(
+            "SELECT week_start, item_id, projected_qty, discarded_qty, variance, over, lots_expired, "
+            "lots_projected, lead_days FROM calibration ORDER BY week_start DESC, item_id"):
+        unit = units[item_id]
+        lead = lead_days
+        by_week.setdefault(week, []).append(CalibrationRow(
+            item_id, names[item_id], lots_expired, lots_projected,
+            projected(projected_qty, unit) if projected_qty is not None else None,
+            observed(discarded_qty, unit),
+            projected(variance, unit) if variance is not None else None, bool(over)))
+    weeks = []
+    for (week,) in connection.execute("SELECT week_start FROM calibration_week ORDER BY week_start DESC"):
+        rows = tuple(by_week.get(week, ()))
+        totals = []
+        for unit in sorted({units[row.item_id] for row in rows}):
+            of_unit = [row for row in rows if units[row.item_id] == unit]
+            counted = [row.projected.value for row in of_unit if row.projected is not None]
+            totals.append((unit, projected(sum(counted), unit) if counted else None,
+                           observed(sum(row.discarded.value for row in of_unit), unit)))
+        start = _date(week)
+        weeks.append(CalibrationWeek(start, start + dt.timedelta(days=6), rows, tuple(totals)))
+    patterns = []
+    for pattern_id, item_id, first_week, last_week, count, total in connection.execute(
+            "SELECT id, item_id, first_week, last_week, weeks, total_discarded FROM recurring_pattern "
+            "ORDER BY last_week DESC, item_id"):
+        unit = units[item_id]
+        scans = tuple(PatternScan(scan_id, _date(on), observed(qty, unit)) for scan_id, on, qty in connection.execute(
+            "SELECT discard.scan_id, discard.discard_date, discard.qty FROM pattern_discard "
+            "JOIN discard ON discard.scan_id = pattern_discard.scan_id WHERE pattern_id = ? "
+            "ORDER BY discard.discard_date, discard.scan_id", (pattern_id,)))
+        patterns.append(PatternView(item_id, names[item_id], _date(first_week),
+                                    _date(last_week) + dt.timedelta(days=6), count,
+                                    observed(total, unit), scans))
+    return CalibrationReport(tuple(weeks), tuple(patterns), lead)
+
+
 # ------------------------------------------------------------------ exceptions and the log
 def exceptions_view(connection, status="open"):
     query = ("SELECT id, type, record_ref, reason, status, created_at, resolved_by, resolved_at, "
@@ -900,7 +990,8 @@ def numbers_without_a_tier(view):
     """Walk a view model and return the paths of numbers that are not wrapped in a Shown. Ids,
     ranks and counts are the only plain numbers a view may hold."""
     allowed = {"flag_id", "rank", "run_id", "previous_run_id", "candidate_id", "exception_id",
-               "items", "lots", "flagged", "not_evaluated"}
+               "items", "lots", "flagged", "not_evaluated", "lots_expired", "lots_projected", "weeks",
+               "lead_days"}
     problems = []
 
     def walk(value, path):

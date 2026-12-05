@@ -10,7 +10,8 @@ from streamlit.testing.v1 import AppTest
 
 from src.access import authenticate
 from src.risk import run_risk
-from tests.dashboard_data import (ACCESS, PASSWORD, Model, build_store, confirm_event_in_store, one,
+from tests.dashboard_data import (ACCESS, PASSWORD, Model, add_calibration, build_store,
+                                  confirm_event_in_store, one,
                                   use_model)
 from tests.risk_data import CONFIG, day
 
@@ -629,6 +630,43 @@ def test_mock_keywords_are_read_from_the_mocks_own_rules():
 
 def test_the_calendar_button_reads_go_to_latest_date_with_data(world):
     assert start(world, "maria").button(key="cal-today").label == "Go to latest date with data"
+
+
+# ------------------------------------------------------------------ the Reports tab
+def report_tab(page):
+    return next(tab for tab in page.tabs if tab.label == "Reports")
+
+
+def test_the_reports_tab_shows_the_weekly_calibration_and_the_pattern_with_its_scans(world):
+    scans = add_calibration(world)
+    page = start(world, "maria")
+    tab = report_tab(page)
+    text = "\n".join(readable(m.value) for m in tab.markdown) + "\n".join(c.value for c in tab.caption)
+    assert "Weekly calibration" in "\n".join(s.value for s in tab.subheader)
+    assert "no discard is tied to a lot" in text and "3 days before it expired" in text
+    labels = [e.label for e in tab.expander]
+    assert labels[0] == "Roast beef: 3 weeks, 2026-06-29 to 2026-07-19, 5.5 lb discarded"
+    assert labels[1] == "Week of 2026-07-20 to 2026-07-26: nothing expired or discarded"
+    assert labels[2] == "Week of 2026-07-13 to 2026-07-19: lb: projected 4.0 lb, discarded 7.0 lb"
+    frames = [d.value for d in tab.dataframe]
+    assert list(frames[0]["Scan"]) == scans
+    week = frames[1]
+    assert list(week["Item"]) == ["Turkey", "Roast beef"]
+    assert list(week["Variance (projected)"]) == ["+1.0 lb", "not projected"]
+    assert list(week["Discarded (recorded)"]) == ["5.0 lb", "2.0 lb"]
+    assert list(week["Over threshold"]) == ["", "yes"]
+    assert list(week["Lots with a projection"]) == ["1 of 1", "0 of 1"]
+
+
+def test_the_reports_tab_explains_an_empty_report(world):
+    tab = report_tab(start(world, "maria"))
+    assert any("No week has been calibrated yet" in i.value for i in tab.info)
+
+
+def test_staff_see_the_same_report(world):
+    add_calibration(world)
+    tab = report_tab(start(world, "sam"))
+    assert tab.expander[0].label.startswith("Roast beef: 3 weeks")
 
 
 # ------------------------------------------------------------------ exceptions and the log

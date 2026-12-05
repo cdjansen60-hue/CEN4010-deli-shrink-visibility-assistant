@@ -8,10 +8,10 @@ from src.interpreter import MockInterpreter
 from src.review import (decide_event, record_action, resolve_exception, review_flag, submit_note)
 from src.risk import run_risk
 from src import views
-from src.views import (COMPARE_WEEK, Shown, calendar_month, day_detail, overview, action_log, comparison_run, exceptions_view, flag_basis,
+from src.views import (COMPARE_WEEK, Shown, calendar_month, calibration_report, day_detail, overview, action_log, comparison_run, exceptions_view, flag_basis,
                        flag_list, notes_view, numbers_without_a_tier, num_text, observed, projected, reason_text, signed_text,
                        run_header)
-from tests.dashboard_data import (ACCESS, AS_OF, PASSWORD, Model, build_store,
+from tests.dashboard_data import (ACCESS, AS_OF, PASSWORD, Model, add_calibration, build_store,
                                   confirm_event_in_store, one, use_model)
 from tests.risk_data import CONFIG, day
 
@@ -711,6 +711,51 @@ def test_the_calendar_views_carry_no_bare_numbers_and_change_nothing(store, monk
     before = dump(store)
     assert numbers_without_a_tier(calendar_month(store, 2026, 7)) == []
     assert numbers_without_a_tier(day_detail(store, day(58))) == []
+    assert dump(store) == before
+
+
+# ------------------------------------------------------------------ the calibration report
+def test_the_calibration_report_lists_weeks_newest_first_with_tiers(store):
+    add_calibration(store)
+    report = calibration_report(store)
+    assert [w.week_start for w in report.weeks] == [day(49), day(42)]
+    empty, week = report.weeks
+    assert empty.rows == () and empty.totals == () and week.week_end == day(48)
+    turkey, beef = week.rows
+    assert (turkey.item_description, turkey.lots_expired, turkey.lots_projected, turkey.over) == ("Turkey", 1, 1, False)
+    assert is_shown(turkey.projected, 4.0) and is_shown(turkey.discarded, 5.0, tier=1)
+    assert is_shown(turkey.variance, 1.0)                              # the S5 variance
+    assert beef.projected is None and beef.variance is None and beef.over
+    assert report.lead_days == 3
+
+
+def test_weekly_totals_are_per_unit_and_count_only_projected_lots(store):
+    store.execute("UPDATE item SET selling_unit = 'ct' WHERE item_id = 'ITM2'")
+    store.commit()
+    add_calibration(store)
+    (unit_ct, proj_ct, disc_ct), (unit_lb, proj_lb, disc_lb) = calibration_report(store).weeks[1].totals
+    assert (unit_ct, proj_ct, disc_ct.text) == ("ct", None, "2 ct")
+    assert unit_lb == "lb" and is_shown(proj_lb, 4.0) and is_shown(disc_lb, 5.0, tier=1)
+
+
+def test_a_pattern_lists_its_scans_in_date_order(store):
+    scans = add_calibration(store)
+    (pattern,) = calibration_report(store).patterns
+    assert (pattern.item_description, pattern.weeks, pattern.first_week, pattern.last_day) == (
+        "Roast beef", 3, day(28), day(48))
+    assert is_shown(pattern.total_discarded, 5.5, tier=1)
+    assert [s.scan_id for s in pattern.scans] == scans and pattern.scans[0].discard_date == day(28)
+
+
+def test_no_calibration_means_an_empty_report(store):
+    report = calibration_report(store)
+    assert (report.weeks, report.patterns, report.lead_days) == ((), (), None)
+
+
+def test_the_calibration_report_carries_its_tiers_and_changes_nothing(store):
+    add_calibration(store)
+    before = dump(store)
+    assert numbers_without_a_tier(calibration_report(store)) == []
     assert dump(store) == before
 
 

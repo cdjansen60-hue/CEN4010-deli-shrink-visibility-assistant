@@ -297,6 +297,63 @@ BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 
+-- Weekly calibration (C6, FR-10). One row per completed week (Monday to Sunday) and item: what the
+-- system projected would be left of the item's lots that expired that week (tier 2), against what
+-- was scanned as discarded that week (tier 1). Item level only: a scan carries no lot. A week is
+-- stored once, by the first run after it completes, and never recomputed.
+-- Each calibrated week, even one with nothing to report, so it is never calibrated twice.
+CREATE TABLE IF NOT EXISTS calibration_week (
+    week_start TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS calibration (
+    week_start     TEXT NOT NULL,
+    item_id        TEXT NOT NULL REFERENCES item (item_id),
+    projected_qty  REAL,                -- NULL when no lot that expired that week was projected
+    discarded_qty  REAL NOT NULL,
+    variance       REAL,                -- discarded minus projected
+    received_qty   REAL NOT NULL,
+    over           INTEGER NOT NULL CHECK (over IN (0, 1)),
+    lots_expired   INTEGER NOT NULL,
+    lots_projected INTEGER NOT NULL,
+    lead_days      INTEGER NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (week_start, item_id)
+);
+
+-- The lots behind a calibration row, and which run's projection was used for each.
+-- basis: 'projected', 'no_stock' (the run saw no stock left, so nothing was expected to be left),
+-- 'not_projected' (the run had the lot but made no projection), 'no_run' (no run early enough).
+CREATE TABLE IF NOT EXISTS calibration_lot (
+    week_start       TEXT NOT NULL,
+    item_id          TEXT NOT NULL,
+    line_id          TEXT NOT NULL REFERENCES lot (line_id),
+    expiration_date  TEXT NOT NULL,
+    projected_unsold REAL,
+    basis            TEXT NOT NULL CHECK (basis IN ('projected', 'no_stock', 'not_projected', 'no_run')),
+    from_run_id      INTEGER REFERENCES run (id),
+    PRIMARY KEY (week_start, line_id)
+);
+
+-- Items over their weekly discard threshold for pattern_weeks or more consecutive calibrated
+-- weeks, rebuilt from the calibration rows after each new week. pattern_discard keeps the links
+-- to the discard scans behind each pattern (NFR-3).
+CREATE TABLE IF NOT EXISTS recurring_pattern (
+    id              INTEGER PRIMARY KEY,
+    item_id         TEXT NOT NULL REFERENCES item (item_id),
+    first_week      TEXT NOT NULL,
+    last_week       TEXT NOT NULL,
+    weeks           INTEGER NOT NULL,
+    total_discarded REAL NOT NULL,
+    created_at      TEXT NOT NULL,
+    UNIQUE (item_id, first_week)
+);
+CREATE TABLE IF NOT EXISTS pattern_discard (
+    pattern_id INTEGER NOT NULL REFERENCES recurring_pattern (id),
+    scan_id    TEXT NOT NULL REFERENCES discard (scan_id),
+    PRIMARY KEY (pattern_id, scan_id)
+);
+
 -- record_ref points at a source line or key and never holds the raw row, because a raw
 -- discard row would carry an employee identifier.
 CREATE TABLE IF NOT EXISTS exception (

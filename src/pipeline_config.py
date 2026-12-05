@@ -30,15 +30,23 @@ class PipelineConfig:
     event_window_ahead_days: int
     rationale_max_chars: int
     interpreter_model: str
+    calibration_lead_days: int
+    pattern_weeks: int
+    pattern_fraction: float
 
     def __post_init__(self):
         for name in ("baseline_weeks", "min_history_weeks", "horizon_cap_days",
                      "gap_suppress_days", "min_training_weeks", "level_weeks",
                      "backtest_weeks", "model_max_iterations", "event_window_ahead_days",
-                     "rationale_max_chars"):
+                     "rationale_max_chars", "calibration_lead_days", "pattern_weeks"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a whole number of at least 1, got {value!r}")
+        if (isinstance(self.pattern_fraction, bool)
+                or not isinstance(self.pattern_fraction, (int, float))
+                or not 0 <= self.pattern_fraction < 1):
+            raise ValueError(f"pattern_fraction must be from 0 up to (not including) 1, "
+                             f"got {self.pattern_fraction!r}")
         if not isinstance(self.interpreter_model, str) or not self.interpreter_model.strip():
             raise ValueError(f"interpreter_model must be a model name, got {self.interpreter_model!r}")
         if (isinstance(self.event_window_back_days, bool)

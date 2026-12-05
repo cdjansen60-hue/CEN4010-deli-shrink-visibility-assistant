@@ -18,6 +18,9 @@ event_window_back_days: 1
 event_window_ahead_days: 14
 rationale_max_chars: 200
 interpreter_model: claude-opus-5-5
+calibration_lead_days: 3
+pattern_weeks: 3
+pattern_fraction: 0.10
 """
 
 
@@ -34,7 +37,8 @@ def test_shipped_file_holds_the_report_starting_values():
                                     min_training_weeks=8, level_weeks=8, backtest_weeks=8,
                                     model_max_iterations=100, random_seed=42,
                                     event_window_back_days=1, event_window_ahead_days=14, rationale_max_chars=200,
-                                    interpreter_model="claude-opus-5-5")
+                                    interpreter_model="claude-opus-5-5",
+                                    calibration_lead_days=3, pattern_weeks=3, pattern_fraction=0.10)
 
 
 def test_a_misspelled_setting_stops_the_load(tmp_path):
@@ -65,6 +69,10 @@ def test_a_missing_setting_stops_the_load(tmp_path):
     ("rationale_max_chars: 200", "rationale_max_chars: 0"),
     ("interpreter_model: claude-opus-5-5", "interpreter_model: ''"),
     ("interpreter_model: claude-opus-5-5", "interpreter_model: 5"),
+    ("calibration_lead_days: 3", "calibration_lead_days: 0"),
+    ("pattern_weeks: 3", "pattern_weeks: 0"),
+    ("pattern_fraction: 0.10", "pattern_fraction: 1.0"),
+    ("pattern_fraction: 0.10", "pattern_fraction: -0.1"),
 ])
 def test_impossible_values_stop_the_load(tmp_path, old, new):
     with pytest.raises(ValueError):

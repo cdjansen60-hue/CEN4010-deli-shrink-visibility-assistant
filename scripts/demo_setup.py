@@ -1,11 +1,18 @@
 """Build a ready-to-view demo: generate data, load it, run the engine, create two accounts.
 
     python -m scripts.demo_setup [--launch] [--db data/demo.db] [--items 40] [--weeks 26] [--seed 42]
+                                 [--history-weeks 4]
+
+It takes about two minutes. Most of that is the engine running once for every day of the last four
+weeks (about 30 runs), which the weekly calibration report needs: it compares what was discarded
+with what earlier runs projected. Use --history-weeks 0 for a quick build (about 25 seconds) with an
+empty calibration report.
 
 It does what the setup commands in CLAUDE.md do, in one step, on generated (synthetic) data:
 generate the feeds, load them, have the mock interpreter read the notes, confirm the past events
-(as "synthetic backfill", so the model has history to learn from), run the engine twice (the
-day before the data ends, then the as-of day, so the page has a previous run to compare with),
+(as "synthetic backfill", so the model has history to learn from), run the engine for each day
+of the last few weeks and then for the as-of day (so the page has a previous run to compare with
+and completed weeks to calibrate),
 and create a manager and a staff account. The note written on the as-of day is left waiting for
 a manager to confirm, so the confirmation step and the Refresh button can be tried.
 
@@ -35,6 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEMO_DB = ROOT / "data" / "demo.db"
 DEMO_FEEDS = ROOT / "data" / "generated" / "demo"       # data/generated/ is gitignored
 DEMO_PASSWORD = "demo-password"
+DEMO_HISTORY_WEEKS = 4             # weeks of daily runs before the as-of date, for the calibration report
 DEMO_USERS = (("demo-manager", "Demo Manager", "manager"), ("demo-staff", "Demo Staff", "staff"))
 
 
@@ -74,7 +82,7 @@ def confirm_past_events(connection, as_of):
 
 
 def build_demo(db_path=DEMO_DB, feeds_dir=DEMO_FEEDS, n_items=40, weeks=26, seed=42,
-               previous_run=True, force=False, log=print):
+               previous_run=True, force=False, log=print, history_weeks=DEMO_HISTORY_WEEKS):
     """Build the demo database and return a summary dict."""
     config = load_config()
     access_config = load_access_config()
@@ -93,11 +101,13 @@ def build_demo(db_path=DEMO_DB, feeds_dir=DEMO_FEEDS, n_items=40, weeks=26, seed
             "SELECT MAX(sale_date) FROM sales_daily").fetchone()[0]) + dt.timedelta(days=1)
         confirmed, waiting = confirm_past_events(connection, as_of)
 
-        log("4/5 Running the forecast and risk engine"
-            + (" (twice, so there is a previous run to compare with)..." if previous_run else "..."))
-        if previous_run:
-            run_risk(connection, config, as_of=as_of - dt.timedelta(days=1))
+        history_days = 7 * history_weeks + 1 if history_weeks else (1 if previous_run else 0)
+        log(f"4/5 Running the forecast and risk engine for {history_days + 1} days"
+            + (" (this is the slow part, about two minutes)..." if history_weeks else "..."))
+        for back in range(history_days, 0, -1):
+            run_risk(connection, config, as_of=as_of - dt.timedelta(days=back))
         result = run_risk(connection, config, as_of=as_of)
+        calibrated = connection.execute("SELECT COUNT(*) FROM calibration_week").fetchone()[0]
 
         log("5/5 Creating the demo accounts...")
         for username, name, role in DEMO_USERS:
@@ -109,7 +119,7 @@ def build_demo(db_path=DEMO_DB, feeds_dir=DEMO_FEEDS, n_items=40, weeks=26, seed
         connection.close()
     return dict(db=Path(db_path), as_of=as_of, run_id=result.run_id, lots=lots,
                 flags=len(result.flags), forecast_source=result.forecast_source,
-                events_confirmed=confirmed, events_waiting=waiting)
+                events_confirmed=confirmed, events_waiting=waiting, calibrated_weeks=calibrated)
 
 
 def describe(summary):
@@ -120,6 +130,7 @@ def describe(summary):
         f"{summary['flags']} flagged ({summary['forecast_source']} forecast).",
         f"{summary['events_confirmed']} past events were confirmed as 'synthetic backfill'; "
         f"{summary['events_waiting']} event note is waiting for a manager on the Notes and events tab.",
+        f"{summary['calibrated_weeks']} completed weeks are calibrated on the Reports tab.",
         "",
         "Sign in with (demo accounts, for this demo database only):",
         f"  manager  {DEMO_USERS[0][0]} / {DEMO_PASSWORD}   (can review, confirm events, refresh)",
@@ -138,15 +149,22 @@ def main():
     parser.add_argument("--items", type=int, default=40)
     parser.add_argument("--weeks", type=int, default=26)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--history-weeks", type=int, default=DEMO_HISTORY_WEEKS,
+                        help="weeks of daily runs before the last day, for the calibration report "
+                             "(each week adds about 25 seconds; 0 for a quick build)")
     parser.add_argument("--no-previous-run", action="store_true",
                         help="run the engine once, so there is nothing to compare with")
     parser.add_argument("--force", action="store_true",
                         help="allow replacing a database whose name does not contain 'demo'")
     parser.add_argument("--launch", action="store_true", help="start the dashboard when done")
     args = parser.parse_args()
+    if args.history_weeks:
+        print(f"Building the demo. This takes about two minutes: the engine runs once for each day "
+              f"of the last {args.history_weeks} weeks so the Reports tab has weeks to calibrate.")
     try:
         summary = build_demo(args.db, DEMO_FEEDS, args.items, args.weeks, args.seed,
-                             previous_run=not args.no_previous_run, force=args.force)
+                             previous_run=not args.no_previous_run, force=args.force,
+                             history_weeks=args.history_weeks)
     except DemoError as error:
         raise SystemExit(f"Demo not built: {error}")
     print(describe(summary))

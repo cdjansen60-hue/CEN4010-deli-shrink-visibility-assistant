@@ -77,3 +77,25 @@ def confirm_event_in_store(connection, start, end=None, decided=55, kind="home_g
 
 def one(connection, sql, args=()):
     return connection.execute(sql, args).fetchone()
+
+
+def add_calibration(connection):
+    """Two calibrated weeks and one recurring pattern, written directly with known numbers.
+    Week of day(42): Turkey projected 4.0, discarded 5.0 (the S5 numbers); Roast beef discarded 2.0
+    with nothing projected. Week of day(49): nothing at all. Roast beef is a three-week pattern."""
+    week1, week2 = str(day(42)), str(day(49))
+    for week in (week1, week2):
+        connection.execute("INSERT INTO calibration_week VALUES (?, 'now')", (week,))
+    connection.execute("INSERT INTO calibration VALUES (?, 'ITM1', 4.0, 5.0, 1.0, 12.0, 0, 1, 1, 3, 'now')", (week1,))
+    connection.execute("INSERT INTO calibration VALUES (?, 'ITM2', NULL, 2.0, NULL, 10.0, 1, 1, 0, 3, 'now')", (week1,))
+    scans = []
+    for n, (on, qty) in enumerate(((28, 1.5), (35, 2.0), (43, 2.0)), 1):
+        scan = f"PAT{n}"
+        connection.execute("INSERT INTO discard VALUES (?, 'ITM2', ?, ?, 1)", (scan, str(day(on)), qty))
+        scans.append(scan)
+    pattern = connection.execute(
+        "INSERT INTO recurring_pattern (item_id, first_week, last_week, weeks, total_discarded, created_at) "
+        "VALUES ('ITM2', ?, ?, 3, 5.5, 'now')", (str(day(28)), week1)).lastrowid
+    connection.executemany("INSERT INTO pattern_discard VALUES (?, ?)", [(pattern, s) for s in scans])
+    connection.commit()
+    return scans
