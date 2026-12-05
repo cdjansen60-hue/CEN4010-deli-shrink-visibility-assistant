@@ -356,6 +356,140 @@ def render_review_controls(connection, access_config, user, row):
 
 
 # ------------------------------------------------------------------ notes and events
+CONFIRMED_MARK, WAITING_MARK, HOLIDAY_MARK = "\U0001F7E2", "\U0001F7E1", "\u2605"
+CALENDAR_LEGEND = (f"{CONFIRMED_MARK} a confirmed event, {WAITING_MARK} an event waiting for a "
+                   f"manager's decision, {HOLIDAY_MARK} a holiday, [n] the data's today. Click a day "
+                   "to see what is on it. Click a later day to select a range of days.")
+
+
+def pick_day(day):
+    """Click a day: the first click starts a selection, a later day ends it, the same day clears it,
+    and an earlier day starts again."""
+    start, end = st.session_state.get("cal_start"), st.session_state.get("cal_end")
+    if start is None or end is not None:
+        start, end = day, None
+    elif day == start:
+        start = None
+    elif day > start:
+        end = day
+    else:
+        start, end = day, None
+    st.session_state["cal_start"], st.session_state["cal_end"] = start, end
+
+
+def selected_days():
+    start, end = st.session_state.get("cal_start"), st.session_state.get("cal_end")
+    return start, (end or start)
+
+
+def day_label(cell):
+    number = f"[{cell.day.day}]" if cell.is_today else str(cell.day.day)
+    marks = (CONFIRMED_MARK if cell.confirmed else "") + (WAITING_MARK if cell.waiting else "") \
+        + (HOLIDAY_MARK if cell.holidays else "")
+    return f"{number} {marks}".strip()
+
+
+def day_help(cell):
+    lines = [f"{label} (confirmed)" for label in cell.confirmed]
+    lines += [f"{label} (waiting for a decision)" for label in cell.waiting]
+    lines += [f"Holiday: {name}" for name in cell.holidays]
+    return "\n".join(lines) or None
+
+
+def shift_month(months):
+    year, month = st.session_state["cal_month"]
+    index = year * 12 + (month - 1) + months
+    st.session_state["cal_month"] = (index // 12, index % 12 + 1)
+
+
+def render_calendar(connection, access_config, config, user, is_manager, interpreter):
+    try:
+        today = review.data_today(connection)
+    except review.ReviewError:
+        st.info("No data is loaded yet, so there is nothing to show on a calendar.")
+        return
+    st.session_state.setdefault("cal_month", (today.year, today.month))
+    month = views.calendar_month(connection, *st.session_state["cal_month"])
+    start, end = selected_days()
+
+    calendar_slot, side_slot = st.columns([3, 2])
+    with calendar_slot:
+        previous, title, following, jump = st.columns([1, 4, 1, 2])
+        if previous.button("\u25C0", key="cal-prev", help="The month before"):
+            shift_month(-1)
+            st.rerun()
+        title.markdown(f"<div style='text-align:center;font-weight:600;font-size:1.1rem'>{month.title}</div>",
+                       unsafe_allow_html=True)
+        if following.button("\u25B6", key="cal-next", help="The next month"):
+            shift_month(1)
+            st.rerun()
+        if jump.button("Go to the data's today", key="cal-today"):
+            st.session_state["cal_month"] = (today.year, today.month)
+            st.session_state["cal_start"], st.session_state["cal_end"] = today, None
+            st.rerun()
+
+        for column, name in zip(st.columns(7), ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")):
+            column.markdown(f"<div style='text-align:center;color:#888'>{name}</div>", unsafe_allow_html=True)
+        for week in month.weeks:
+            for column, cell in zip(st.columns(7), week):
+                if not cell.in_month:
+                    continue
+                chosen = start is not None and start <= cell.day <= end
+                if column.button(day_label(cell), key=f"cal-{cell.day.isoformat()}", help=day_help(cell),
+                                 type="primary" if chosen else "secondary", width="stretch"):
+                    pick_day(cell.day)
+                    st.rerun()
+        st.caption(CALENDAR_LEGEND)
+
+    with side_slot:
+        if start is not None:
+            render_day(connection, start, end)
+        render_note_form(connection, access_config, config, user, is_manager, interpreter, start, end)
+
+
+def render_day(connection, start, end):
+    detail = views.day_detail(connection, start)
+    span = f"{start:%a} {start}" + (f" to {end:%a} {end}" if end != start else "")
+    st.markdown(f"**{span}**" + ("  (showing the first day)" if end != start else ""))
+    if detail.holidays:
+        st.write("Holiday: " + ", ".join(detail.holidays))
+    for event in detail.events:
+        st.write(f"{event.label}, {event.dates}: **{event.status}**, {event.direction}, "
+                 f"{event.magnitude}. {event.rationale} {event.effect_text}")
+    for note in detail.notes:
+        st.caption(f"Note {note.note_id} written this day: {note.text}")
+    if not (detail.holidays or detail.events or detail.notes):
+        st.write("Nothing is recorded for this day.")
+
+
+def render_note_form(connection, access_config, config, user, is_manager, interpreter, start, end):
+    if not is_manager:
+        st.caption("Your role is read-only: you can read notes and events but not write or decide.")
+        return
+    allowed = True
+    if start is None:
+        label = "Write a note about something that could change sales (a game, a storm, a promotion)"
+    else:
+        first, last = review.event_window(connection, config)
+        allowed = first <= start and end <= last
+        span = f"{start}" + (f" to {end}" if end != start else "")
+        label = f"What is happening on {span}? You do not need to type the date."
+        if not allowed:
+            st.info(f"An event can be entered from {first} to {last}.")
+        if st.button("Clear the selected day", key="cal-clear"):
+            st.session_state["cal_start"], st.session_state["cal_end"] = None, None
+            st.rerun()
+    with st.form("new_note"):
+        text = st.text_area(label)
+        if st.form_submit_button("Submit note", disabled=not allowed):
+            result = attempt(lambda: review.submit_note(
+                connection, access_config, user, text, interpreter, config,
+                event_start=start, event_end=end if start is not None and end != start else None))
+            if result:
+                flash(f"{result.note_id}: {result.message}", "info")
+                st.rerun()
+
+
 def render_notes(connection, access_config, config, user, is_manager, interpreter):
     if interpreter.version.startswith("mock"):
         st.warning("Mock interpreter: no ANTHROPIC_API_KEY is set, so notes are read by a "
@@ -363,23 +497,13 @@ def render_notes(connection, access_config, config, user, is_manager, interprete
     else:
         st.caption(f"Notes are read by {interpreter.label()}. Only the note text and the data's "
                    "date are sent.")
-    if is_manager:
-        with st.form("new_note"):
-            text = st.text_area("Write a note about something that could change sales "
-                                "(a game, a storm, a promotion)")
-            if st.form_submit_button("Submit note"):
-                result = attempt(lambda: review.submit_note(connection, access_config, user, text,
-                                                            interpreter, config))
-                if result:
-                    flash(f"{result.note_id}: {result.message}", "info")
-                    st.rerun()
-        if any(note.status == "pending" for note in views.notes_view(connection)) \
-                and st.button("Try the pending notes again"):
-            attempt(lambda: review.retry_pending_notes(connection, access_config, user,
-                                                       interpreter, config), "Tried again.")
-            st.rerun()
-    else:
-        st.caption("Your role is read-only: you can read notes and events but not write or decide.")
+    render_calendar(connection, access_config, config, user, is_manager, interpreter)
+    if is_manager and any(note.status == "pending" for note in views.notes_view(connection)) \
+            and st.button("Try the pending notes again"):
+        attempt(lambda: review.retry_pending_notes(connection, access_config, user,
+                                                   interpreter, config), "Tried again.")
+        st.rerun()
+    st.markdown("**All notes and events**")
     for note in views.notes_view(connection):
         render_note(connection, access_config, config, user, is_manager, note)
 

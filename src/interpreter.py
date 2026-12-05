@@ -73,8 +73,13 @@ def _no_event(reason):
 
 
 def _dates_in(text, today):
-    """The dates a note refers to, as (first, last), or None if it names no day. A weekday
-    name means its next occurrence, today included."""
+    """The dates a note refers to, as (first, last), or None if it names no day. A date written
+    YYYY-MM-DD is used exactly as written (the dashboard puts the day a manager picked on its
+    calendar into the note this way) and beats any weekday name; otherwise a weekday name means
+    its next occurrence, today included."""
+    explicit = _explicit_dates(text)
+    if explicit:
+        return min(explicit), max(explicit)
     found = []
     if re.search(r"\b(today|tonight)\b", text):
         found.append(today)
@@ -90,6 +95,19 @@ def _dates_in(text, today):
             saturday = today + dt.timedelta(days=5 - today.weekday())
             found += [saturday, saturday + dt.timedelta(days=1)]
     return (min(found), max(found)) if found else None
+
+
+ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+
+
+def _explicit_dates(text):
+    found = []
+    for year, month, day in ISO_DATE.findall(text):
+        try:
+            found.append(dt.date(int(year), int(month), int(day)))
+        except ValueError:
+            pass                                    # 2026-02-31 is not a day
+    return found
 
 
 class MockInterpreter:
@@ -198,7 +216,7 @@ event_type is one of:
 
 Use no_event when the note is not about an event that affects sales (maintenance, staffing, deliveries, reminders), when it is about something that already happened, when it is uncertain or only a rumor ("might", "not sure", "someone said", "maybe"), or when it gives no day you can place. When in doubt, use no_event: nothing enters the forecast on a guess.
 
-You are given today's date. Resolve relative days from it: a weekday name means the next time that day comes, today included; "tomorrow" is the day after today; "this weekend" is the coming Saturday and Sunday. start_date and end_date are the first and last day of the event, written YYYY-MM-DD, and must fall between {config.event_window_back_days} day(s) before today and {config.event_window_ahead_days} days after today.
+If the note gives a date written YYYY-MM-DD, use exactly that date (or that range of dates): it is the day the manager chose. Otherwise you are given today's date; resolve relative days from it: a weekday name means the next time that day comes, today included; "tomorrow" is the day after today; "this weekend" is the coming Saturday and Sunday. start_date and end_date are the first and last day of the event, written YYYY-MM-DD, and must fall between {config.event_window_back_days} day(s) before today and {config.event_window_ahead_days} days after today.
 
 direction is "higher" if the event should raise sales and "lower" if it should reduce them. magnitude is small, moderate or large: your judgement of the size of the effect.
 

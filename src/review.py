@@ -153,12 +153,47 @@ def _note_result(connection, note_id):
     return NoteResult(note_id, status, candidate[0] if candidate else None, message)
 
 
-def submit_note(connection, config, user, text, interpreter, pipeline_config):
+def event_window(connection, pipeline_config):
+    """(first, last) day an event may be entered for: the interpreter's date window around the
+    data's today (report I2: yesterday to 14 days ahead)."""
+    today = data_today(connection)
+    return (today - dt.timedelta(days=pipeline_config.event_window_back_days),
+            today + dt.timedelta(days=pipeline_config.event_window_ahead_days))
+
+
+def compose_note(text, event_start=None, event_end=None):
+    """The note as it is stored and sent: what the manager wrote, with the day or days they picked
+    on the calendar written out in full, so the interpreter is sent only note text and today's
+    date, as before."""
+    text = text.strip()
+    if event_start is None:
+        return text
+    if event_end is None or event_end == event_start:
+        return f"{text} (event date: {event_start.isoformat()})"
+    return f"{text} (event dates: {event_start.isoformat()} to {event_end.isoformat()})"
+
+
+def submit_note(connection, config, user, text, interpreter, pipeline_config, event_start=None,
+                event_end=None):
     """Store a manager's note and have the interpreter read it. Only the note text and the
-    data's date are ever sent to the interpreter."""
+    data's date are ever sent to the interpreter. A day (or first and last day) picked on the
+    calendar is written into the note, so the manager need not type the date."""
     user = authorize(connection, config, user, "submit_note")
     text = _text(text, "The note", NOTE_MAX_CHARS)
     today = data_today(connection)
+    if event_end is not None and event_start is None:
+        raise ReviewError("Pick the first day of the event.")
+    if event_start is not None:
+        first, last = event_window(connection, pipeline_config)
+        event_end = event_end or event_start
+        if event_end < event_start:
+            raise ReviewError("The event cannot end before it starts.")
+        if event_start < first or event_end > last:
+            raise ReviewError(f"An event can be entered from {first} to {last}.")
+    text = _text(compose_note(text, event_start, event_end), "The note", NOTE_MAX_CHARS)
+    detail = f"{len(text)} characters"
+    if event_start is not None:
+        detail += f", for {event_start}" + (f" to {event_end}" if event_end != event_start else "")
     with connection:
         note_id = _next_note_id(connection)
         file_id = register_source_file(connection, f"dashboard:{note_id}", None, "loaded")
@@ -167,8 +202,7 @@ def submit_note(connection, config, user, text, interpreter, pipeline_config):
         connection.execute(
             "INSERT INTO note (note_id, note_date, note_text, source_file_id) VALUES (?, ?, ?, ?)",
             (note_id, today.isoformat(), text, file_id))
-        audit(connection, user.username, "submit_note", note_id, f"{len(text)} characters",
-              commit=False)
+        audit(connection, user.username, "submit_note", note_id, detail, commit=False)
     interpret_pending(connection, interpreter, pipeline_config)
     return _note_result(connection, note_id)
 

@@ -8,7 +8,8 @@ from streamlit.testing.v1 import AppTest
 
 from src.access import authenticate
 from src.risk import run_risk
-from tests.dashboard_data import ACCESS, PASSWORD, Model, build_store, one, use_model
+from tests.dashboard_data import (ACCESS, PASSWORD, Model, build_store, confirm_event_in_store, one,
+                                  use_model)
 from tests.risk_data import CONFIG, day
 
 APP = str(Path(__file__).resolve().parent.parent / "app.py")
@@ -197,7 +198,10 @@ def test_staff_see_the_landing_page_too(world):
 def test_a_staff_user_reads_everything_and_has_no_controls(world):
     page = start(world, "sam")
     assert page.tabs and len(table(page)) == 2
-    assert labels(page) == ["Sign out"]                       # no refresh, review or decision button
+    controls = {"Refresh forecasts", "Refresh now", "Mark reviewed", "Reopen", "Dismiss", "Record action",
+                "Confirm", "Reject", "Confirm with changes", "Submit note", "Clear the selected day",
+                "Mark resolved", "Try the pending notes again"}
+    assert "Sign out" in labels(page) and not controls & set(labels(page))     # nothing that changes data
     assert not page.text_area and not page.sidebar.text_area
     assert "read-only" in texts(page)
 
@@ -275,6 +279,151 @@ def test_a_submitted_note_is_read_and_can_be_confirmed(world):
     page.run()
     assert one(world, "SELECT status, decided_by FROM event_candidate") == ("confirmed", "maria")
     assert any("reaches the forecast at the next refresh" in s.value for s in page.success)
+
+
+# ------------------------------------------------------------------ the calendar
+def day_button(page, n):
+    """The calendar button for day number n of the as-of month (July 2026 is day(56) = July 27)."""
+    return page.button(key=f"cal-{day(n).isoformat()}")
+
+
+def click(page, key):
+    page.button(key=key).click()
+    return page.run()
+
+
+def picked_text(page):
+    return [t.label for t in page.text_area]
+
+
+def test_the_notes_tab_shows_the_month_of_the_datas_today_with_markers_and_a_legend(world):
+    confirm_event_in_store(world, 58, 59)                                # July 29 and 30, confirmed
+    world.execute("INSERT INTO context_signal VALUES (?, 'holiday', 'Founders Day', 'test')", (str(day(60)),))
+    world.commit()
+    page = start(world, "maria")
+    assert "July 2026" in "\n".join(m.value for m in page.markdown)
+    assert day_button(page, 56).label == "[27]"                          # the data's today, in brackets
+    assert day_button(page, 58).label == "29 \U0001F7E2" and day_button(page, 59).label == "30 \U0001F7E2"
+    assert day_button(page, 60).label == "31 \u2605"                     # a holiday
+    assert day_button(page, 57).label == "28"
+    assert "a confirmed event" in texts(page) and "Click a day" in texts(page)
+
+
+def test_an_event_waiting_for_a_decision_is_marked_differently_from_a_confirmed_one(world):
+    confirm_event_in_store(world, 58)
+    world.execute("UPDATE event_candidate SET status = 'proposed', decided_by = NULL, decided_at = NULL")
+    world.commit()
+    assert day_button(start(world, "maria"), 58).label == "29 \U0001F7E1"
+
+
+def test_clicking_a_day_shows_what_is_on_it_and_its_tooltip_names_the_events(world):
+    confirm_event_in_store(world, 58)
+    world.commit()
+    page = start(world, "maria")
+    assert "Home game (confirmed)" in day_button(page, 58).help
+    page = click(page, f"cal-{day(58).isoformat()}")
+    text = texts(page)
+    assert "Wed 2026-07-29" in text and "Home game, 2026-07-29" in text and "confirmed" in text
+    assert "Big game." in text
+
+
+def test_a_day_with_nothing_on_it_says_so(world):
+    page = click(start(world, "maria"), f"cal-{day(57).isoformat()}")
+    assert "Nothing is recorded for this day." in texts(page)
+
+
+def test_a_second_click_on_a_later_day_selects_a_range_and_a_click_on_the_same_day_clears_it(world):
+    page = start(world, "maria")
+    page = click(page, f"cal-{day(58).isoformat()}")
+    assert picked_text(page) == ["What is happening on 2026-07-29? You do not need to type the date."]
+    page = click(page, f"cal-{day(60).isoformat()}")
+    assert picked_text(page) == ["What is happening on 2026-07-29 to 2026-07-31? You do not need to type the date."]
+    page = click(page, f"cal-{day(60).isoformat()}")                    # a range exists: this starts again
+    assert picked_text(page)[0].startswith("What is happening on 2026-07-31?")
+    page = click(page, f"cal-{day(60).isoformat()}")                    # the same single day clears it
+    assert picked_text(page) == ["Write a note about something that could change sales (a game, a storm, a promotion)"]
+
+
+def test_an_earlier_day_after_one_is_picked_starts_the_selection_again(world):
+    page = click(start(world, "maria"), f"cal-{day(60).isoformat()}")
+    page = click(page, f"cal-{day(58).isoformat()}")
+    assert picked_text(page)[0].startswith("What is happening on 2026-07-29?")
+    assert "to" not in picked_text(page)[0].split("on ")[1].split("?")[0]
+
+
+def test_a_note_for_a_picked_day_needs_no_typed_date_and_becomes_an_event_on_that_day(world):
+    page = click(start(world, "maria"), f"cal-{day(58).isoformat()}")
+    page.text_area[0].set_value("Home game.")
+    button(page, "Submit note").click()
+    page.run()
+    assert one(world, "SELECT note_text FROM note") == ("Home game. (event date: 2026-07-29)",)
+    assert one(world, "SELECT start_date, end_date, status FROM event_candidate") == (
+        "2026-07-29", "2026-07-29", "proposed")
+    assert any(i.value.startswith("UI-1:") for i in page.info)
+    assert day_button(page, 58).label == "29 \U0001F7E1"                 # the new event waits for a decision
+
+
+def test_a_range_of_days_becomes_one_event_covering_them(world):
+    page = click(start(world, "maria"), f"cal-{day(58).isoformat()}")
+    page = click(page, f"cal-{day(60).isoformat()}")
+    page.text_area[0].set_value("Town festival.")
+    button(page, "Submit note").click()
+    page.run()
+    assert one(world, "SELECT start_date, end_date FROM event_candidate") == ("2026-07-29", "2026-07-31")
+    assert [day_button(page, n).label for n in (58, 59, 60)] == ["29 \U0001F7E1", "30 \U0001F7E1", "31 \U0001F7E1"]
+
+
+def test_a_day_outside_the_allowed_window_cannot_be_submitted(world):
+    page = start(world, "maria")
+    page = click(page, "cal-next")                                       # August 2026
+    page = click(page, "cal-2026-08-11")                                 # 15 days after the data's today
+    assert any("An event can be entered from 2026-07-26 to 2026-08-10." in i.value for i in page.info)
+    assert button(page, "Submit note").disabled
+    page = click(page, "cal-2026-08-10")                                 # the last allowed day
+    assert not button(page, "Submit note").disabled
+
+
+def test_the_calendar_moves_between_months_and_jumps_back_to_the_datas_today(world):
+    page = start(world, "maria")
+    page = click(page, "cal-next")
+    assert "August 2026" in "\n".join(m.value for m in page.markdown)
+    page = click(page, "cal-next")
+    assert "September 2026" in "\n".join(m.value for m in page.markdown)
+    page = click(page, "cal-prev")
+    page = click(page, "cal-prev")
+    page = click(page, "cal-prev")
+    assert "June 2026" in "\n".join(m.value for m in page.markdown)
+    page = click(page, "cal-today")
+    assert "July 2026" in "\n".join(m.value for m in page.markdown)
+    assert picked_text(page)[0].startswith("What is happening on 2026-07-27?")
+
+
+def test_the_year_rolls_over_in_both_directions(world):
+    page = start(world, "maria")
+    for _ in range(6):
+        page = click(page, "cal-next")                                   # July to January
+    assert "January 2027" in "\n".join(m.value for m in page.markdown)
+    page = click(page, "cal-prev")
+    assert "December 2026" in "\n".join(m.value for m in page.markdown)
+
+
+def test_staff_can_look_at_days_but_have_no_form(world):
+    confirm_event_in_store(world, 58)
+    world.commit()
+    page = start(world, "sam")
+    assert day_button(page, 58).label == "29 \U0001F7E2"
+    page = click(page, f"cal-{day(58).isoformat()}")
+    assert "Home game, 2026-07-29" in texts(page)
+    assert not page.text_area and button(page, "Submit note") is None
+    assert "read-only" in texts(page)
+
+
+def test_a_refused_note_for_a_picked_day_is_explained_and_saves_nothing(world):
+    page = click(start(world, "maria"), f"cal-{day(58).isoformat()}")
+    button(page, "Submit note").click()                                  # no text
+    page.run()
+    assert one(world, "SELECT COUNT(*) FROM note")[0] == 0
+    assert any("note is required" in e.value for e in page.error)
 
 
 # ------------------------------------------------------------------ exceptions and the log

@@ -8,7 +8,7 @@ from src.interpreter import MockInterpreter
 from src.review import (decide_event, record_action, resolve_exception, review_flag, submit_note)
 from src.risk import run_risk
 from src import views
-from src.views import (COMPARE_WEEK, Shown, overview, action_log, comparison_run, exceptions_view, flag_basis,
+from src.views import (COMPARE_WEEK, Shown, calendar_month, day_detail, overview, action_log, comparison_run, exceptions_view, flag_basis,
                        flag_list, notes_view, numbers_without_a_tier, num_text, observed, projected, reason_text, signed_text,
                        run_header)
 from tests.dashboard_data import (ACCESS, AS_OF, PASSWORD, Model, build_store,
@@ -576,6 +576,142 @@ def test_notes_say_when_an_event_is_not_used_or_was_not_learned_or_was_rejected(
     assert festival.effect_text.startswith("No effect learned")
     store.execute("UPDATE event_candidate SET status = 'rejected' WHERE note_id = 'N2'")
     assert {n.note_id: n for n in notes_view(store)}["N2"].candidate.effect_text == "Not in the forecast."
+
+
+# ------------------------------------------------------------------ the calendar
+def cells(month):
+    return {cell.day: cell for week in month.weeks for cell in week}
+
+
+def test_the_month_is_a_grid_of_whole_weeks_starting_on_monday(store):
+    month = calendar_month(store, 2026, 7)                  # July 2026 starts on a Wednesday
+    assert month.title == "July 2026" and month.month_start == dt.date(2026, 7, 1)
+    assert len(month.weeks) == 5 and all(len(week) == 7 for week in month.weeks)
+    assert month.weeks[0][0].day == dt.date(2026, 6, 29) and month.weeks[0][0].day.weekday() == 0
+    assert month.weeks[-1][-1].day == dt.date(2026, 8, 2)
+    grid = cells(month)
+    assert [c.in_month for c in (grid[dt.date(2026, 6, 30)], grid[dt.date(2026, 7, 1)],
+                                 grid[dt.date(2026, 7, 31)], grid[dt.date(2026, 8, 1)])] == [False, True, True, False]
+    assert sum(c.in_month for c in grid.values()) == 31
+    assert month.today is None and not any(c.is_today for c in grid.values())   # no run yet
+
+
+def test_a_month_that_fits_four_weeks_and_one_that_needs_six(store):
+    assert len(calendar_month(store, 2027, 2).weeks) == 4         # Feb 2027: Monday the 1st to Sunday the 28th
+    assert len(calendar_month(store, 2026, 2).weeks) == 5         # Feb 2026 starts on a Sunday
+    assert len(calendar_month(store, 2026, 8).weeks) == 6         # Aug 2026: Saturday the 1st to Monday the 31st
+
+
+def test_the_datas_today_is_marked_once(store, monkeypatch):
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
+    month = calendar_month(store, 2026, 7)
+    assert month.today == day(56)
+    assert [c.day for c in cells(month).values() if c.is_today] == [day(56)]
+    august = cells(calendar_month(store, 2026, 8))                       # its first row is July 27 to Aug 2
+    assert august[day(56)].is_today and not august[day(56)].in_month
+    assert not any(c.is_today for c in cells(calendar_month(store, 2026, 9)).values())
+
+
+def test_a_confirmed_event_marks_every_day_it_covers_and_a_waiting_one_is_marked_apart(store):
+    confirm_event_in_store(store, 58, 60)                                  # July 29 to 31, confirmed
+    confirm_event_in_store(store, 62, note_id="N2", kind="festival")        # Aug 2, then made proposed
+    store.execute("UPDATE event_candidate SET status = 'proposed', decided_by = NULL, "
+                  "decided_at = NULL WHERE note_id = 'N2'")
+    store.commit()
+    grid = cells(calendar_month(store, 2026, 7))
+    for n in (58, 59, 60):
+        assert grid[day(n)].confirmed == ("Home game",) and grid[day(n)].waiting == ()
+    assert grid[day(57)].confirmed == () and grid[day(61)].confirmed == ()
+    assert grid[day(62)].waiting == ("Festival",) and grid[day(62)].confirmed == ()
+
+
+def test_an_event_that_starts_in_another_month_still_shows_on_the_days_in_this_one(store):
+    confirm_event_in_store(store, 64, 68)                                  # Aug 6 to 10
+    july = cells(calendar_month(store, 2026, 7))
+    august = cells(calendar_month(store, 2026, 8))
+    assert all(not c.confirmed for c in july.values())
+    assert [d for d, c in august.items() if c.confirmed] == [day(n) for n in range(64, 69)]
+    store.execute("UPDATE event_candidate SET start_date = ?, end_date = ?", (str(day(60)), str(day(66))))
+    store.commit()
+    last_week_of_july = cells(calendar_month(store, 2026, 7))              # grid runs to Aug 2
+    assert [d for d, c in last_week_of_july.items() if c.confirmed] == [day(n) for n in range(60, 63)]
+
+
+def test_an_edited_event_counts_as_confirmed_and_a_rejected_one_is_not_shown(store):
+    confirm_event_in_store(store, 58)
+    confirm_event_in_store(store, 59, note_id="N2")
+    confirm_event_in_store(store, 60, note_id="N3")
+    store.execute("UPDATE event_candidate SET status = 'edited' WHERE note_id = 'N2'")
+    store.execute("UPDATE event_candidate SET status = 'rejected' WHERE note_id = 'N3'")
+    store.commit()
+    grid = cells(calendar_month(store, 2026, 7))
+    assert grid[day(59)].confirmed == ("Home game",) and grid[day(60)].confirmed == ()
+    assert grid[day(60)].waiting == ()
+
+
+def test_two_events_on_one_day_are_both_listed_and_holidays_are_marked(store):
+    confirm_event_in_store(store, 58)
+    confirm_event_in_store(store, 58, note_id="N2", kind="promotion")
+    store.execute("INSERT INTO context_signal VALUES (?, 'holiday', 'Founders Day', 'test')", (str(day(58)),))
+    store.execute("INSERT INTO context_signal VALUES (?, 'weather', 'Rain', 'test')", (str(day(59)),))
+    store.commit()
+    grid = cells(calendar_month(store, 2026, 7))
+    assert grid[day(58)].confirmed == ("Home game", "Promotion")
+    assert grid[day(58)].holidays == ("Founders Day",) and grid[day(59)].holidays == ()
+
+
+def test_the_detail_of_a_day_lists_its_events_holidays_and_notes(store, monkeypatch):
+    confirm_event_in_store(store, 58, 59)
+    store.execute("INSERT INTO context_signal VALUES (?, 'holiday', 'Founders Day', 'test')", (str(day(58)),))
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
+    submit_note(store, ACCESS, manager(store), "Back door sticky.", MockInterpreter(), CONFIG)
+    detail = day_detail(store, day(58))
+    assert detail.day == day(58) and detail.holidays == ("Founders Day",)
+    (event,) = detail.events
+    assert (event.label, event.dates, event.status, event.decided_by) == (
+        "Home game", f"{day(58)} to {day(59)}", "confirmed", "maria")
+    assert event.effect_text == "The model's estimate: +10% on these days (projected, tier 2)."
+    assert detail.notes == ()                                            # nothing was written on that day
+    written = day_detail(store, day(56))                                 # the data's today
+    assert [n.text for n in written.notes] == ["Back door sticky."] and written.events == ()
+    assert written.notes[0].note_id == "UI-1" and written.notes[0].status == "no_event"
+
+
+def test_the_detail_shows_a_waiting_and_a_rejected_event_with_what_that_means(store):
+    confirm_event_in_store(store, 58)
+    confirm_event_in_store(store, 58, note_id="N2")
+    store.execute("UPDATE event_candidate SET status = 'proposed', decided_by = NULL, decided_at = NULL "
+                  "WHERE note_id = 'N1'")
+    store.execute("UPDATE event_candidate SET status = 'rejected' WHERE note_id = 'N2'")
+    store.commit()
+    detail = day_detail(store, day(58))
+    assert [(e.status, e.effect_text) for e in detail.events] == [
+        ("proposed", "Not in the forecast until you confirm it."), ("rejected", "Not in the forecast.")]
+
+
+def test_the_detail_lists_only_the_notes_written_on_that_day(store):
+    for note_id, when in (("A", 50), ("B", 56), ("C", 60)):
+        store.execute("INSERT INTO note VALUES (?, ?, ?, 1, 'no_event', 'r', 'x')",
+                      (note_id, str(day(when)), f"note {note_id}"))
+    store.commit()
+    assert [n.note_id for n in day_detail(store, day(56)).notes] == ["B"]
+    assert [n.note_id for n in day_detail(store, day(50)).notes] == ["A"]
+
+
+def test_a_day_with_nothing_on_it_has_an_empty_detail(store):
+    detail = day_detail(store, day(40))
+    assert (detail.holidays, detail.events, detail.notes) == ((), (), ())
+
+
+def test_the_calendar_views_carry_no_bare_numbers_and_change_nothing(store, monkeypatch):
+    confirm_event_in_store(store, 58, 59)
+    run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
+    store.commit()
+    before = dump(store)
+    assert numbers_without_a_tier(calendar_month(store, 2026, 7)) == []
+    assert numbers_without_a_tier(day_detail(store, day(58))) == []
+    assert dump(store) == before
 
 
 # ------------------------------------------------------------------ exceptions and the log

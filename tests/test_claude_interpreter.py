@@ -262,3 +262,10 @@ def test_the_evaluation_script_refuses_to_use_the_api_without_a_key(monkeypatch,
     monkeypatch.setattr(eval_script, "load_notes_and_truth", lambda data: ([], {}))
     with pytest.raises(SystemExit, match="ANTHROPIC_API_KEY"):
         eval_script.main()
+
+
+def test_the_prompt_tells_the_model_to_use_an_explicit_date_exactly():
+    prompt = build_system_prompt(CONFIG)
+    assert "YYYY-MM-DD" in prompt and "use exactly that date" in prompt
+    assert "the day the manager chose" in prompt
+    assert "2026" not in prompt                                 # still no store data in the prompt

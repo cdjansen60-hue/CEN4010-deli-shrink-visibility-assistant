@@ -68,6 +68,31 @@ def test_the_mock_resolves_days_from_the_date_of_the_note(text, today, first, la
     assert (answer["start_date"], answer["end_date"]) == (first.isoformat(), last.isoformat())
 
 
+@pytest.mark.parametrize("text, first, last", [
+    ("Home game. (event date: 2026-11-20)", d(4), d(4)),
+    ("Festival downtown (event dates: 2026-11-21 to 2026-11-23)", d(5), d(7)),
+    ("Home game Friday. (event date: 2026-11-18)", d(2), d(2)),            # the picked day beats "Friday"
+    ("Promo on sliced meats (event date: 2026-11-17) and again 2026-11-19", d(1), d(3)),
+])
+def test_a_date_written_year_month_day_is_used_exactly_as_written(text, first, last):
+    answer = ask(text)
+    assert (answer["start_date"], answer["end_date"]) == (first.isoformat(), last.isoformat())
+    assert validate_interpretation(answer, MONDAY, CONFIG).is_event
+
+
+def test_an_impossible_or_embedded_date_is_not_taken_as_a_day():
+    assert ask("Home game (event date: 2026-02-31)")["event_type"] == NO_EVENT     # no real day
+    assert ask("Home game, order 12026-11-200")["event_type"] == NO_EVENT          # not a date
+    assert ask("Home game on 2026-02-31 and Friday")["start_date"] == d(4).isoformat()   # falls back
+
+
+def test_a_date_outside_the_allowed_window_is_refused_by_the_contract_not_the_mock():
+    answer = ask("Home game (event date: 2026-12-30)")
+    assert answer["start_date"] == "2026-12-30"
+    with pytest.raises(InvalidInterpretation, match="outside 2026-11-15 to 2026-11-30"):
+        validate_interpretation(answer, MONDAY, CONFIG)
+
+
 @pytest.mark.parametrize("text", [
     "Big home game last Saturday.",            # already happened
     "Town festival, date to be announced.",    # no day

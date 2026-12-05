@@ -11,6 +11,7 @@ The page always says which run that is.
 """
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import json
 from dataclasses import dataclass, field
@@ -297,6 +298,40 @@ class NoteView:
     interpreter: str | None
     is_mock: bool
     candidate: CandidateView | None
+
+
+@dataclass(frozen=True)
+class CalendarDay:
+    """One cell of the month grid."""
+    day: dt.date
+    in_month: bool
+    is_today: bool                       # the data's today: the latest run's as-of date
+    confirmed: tuple                     # labels of confirmed or edited events covering the day
+    waiting: tuple                       # labels of proposed events still waiting for a decision
+    holidays: tuple
+
+
+@dataclass(frozen=True)
+class CalendarMonth:
+    month_start: dt.date
+    title: str                           # "November 2026"
+    weeks: tuple                         # tuples of seven CalendarDay, Monday first
+    today: dt.date | None
+
+
+@dataclass(frozen=True)
+class DayNote:
+    note_id: str
+    text: str
+    status: str
+
+
+@dataclass(frozen=True)
+class DayDetail:
+    day: dt.date
+    holidays: tuple
+    events: tuple                        # CandidateView, including rejected ones (marked as such)
+    notes: tuple                         # DayNote written on this day
 
 
 @dataclass(frozen=True)
@@ -775,6 +810,61 @@ def notes_view(connection):
                               bool(version and version == MOCK_VERSION), candidate))
     views.sort(key=lambda note: 0 if note.candidate and note.candidate.status == "proposed" else 1)
     return tuple(views)
+
+
+# ------------------------------------------------------------------ the calendar
+def calendar_month(connection, year, month):
+    """The month as a grid of weeks (Monday first) with, for each day, the confirmed events, the
+    events waiting for a manager, and the holidays that fall on it. A rejected event is not shown,
+    since it changes nothing."""
+    weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(year, month)
+    first, last = weeks[0][0], weeks[-1][-1]
+    run = latest_run(connection)
+    by_day = {}
+    for event_type, start, end, status in connection.execute(
+            "SELECT event_type, start_date, end_date, status FROM event_candidate "
+            "WHERE status != 'rejected' AND end_date >= ? AND start_date <= ? ORDER BY id",
+            (first.isoformat(), last.isoformat())):
+        day, stop = max(_date(start), first), min(_date(end), last)
+        while day <= stop:
+            slot = by_day.setdefault(day, ([], []))
+            slot[1 if status == "proposed" else 0].append(_event_label(event_type))
+            day += ONE_DAY
+    holidays = {}
+    for signal_date, value in connection.execute(
+            "SELECT signal_date, value FROM context_signal WHERE type = 'holiday' "
+            "AND signal_date BETWEEN ? AND ? ORDER BY signal_date, value",
+            (first.isoformat(), last.isoformat())):
+        holidays.setdefault(_date(signal_date), []).append(value)
+    today = run[1] if run else None
+    grid = tuple(tuple(
+        CalendarDay(day, day.month == month, day == today,
+                    tuple(by_day.get(day, ([], []))[0]), tuple(by_day.get(day, ([], []))[1]),
+                    tuple(holidays.get(day, ())))
+        for day in week) for week in weeks)
+    return CalendarMonth(dt.date(year, month, 1), f"{calendar.month_name[month]} {year}", grid, today)
+
+
+def day_detail(connection, day):
+    """Everything known about one day: the events covering it (with their status and, for a
+    confirmed one, the model's estimated effect from the latest run), its holidays, and the notes
+    written on it."""
+    effects, source = [], None
+    run = latest_run(connection)
+    if run:
+        effects = _effects(connection, run[0])
+        source = _row(connection, "SELECT forecast_source FROM run WHERE id = ?", (run[0],))[0]
+    events = tuple(_candidate_view(connection, row, effects, source) for row in connection.execute(
+        "SELECT id, event_type, start_date, end_date, direction, magnitude, rationale, status, "
+        "decided_by, decided_at, interpreter_version, proposed_json FROM event_candidate "
+        "WHERE start_date <= ? AND end_date >= ? ORDER BY id", (day.isoformat(), day.isoformat())))
+    holidays = tuple(value for (value,) in connection.execute(
+        "SELECT value FROM context_signal WHERE type = 'holiday' AND signal_date = ? ORDER BY value",
+        (day.isoformat(),)))
+    notes = tuple(DayNote(*row) for row in connection.execute(
+        "SELECT note_id, note_text, status FROM note WHERE note_date = ? ORDER BY note_id",
+        (day.isoformat(),)))
+    return DayDetail(day, holidays, events, notes)
 
 
 # ------------------------------------------------------------------ exceptions and the log

@@ -245,6 +245,83 @@ def test_only_the_note_text_and_the_datas_date_reach_the_interpreter(store, mana
     assert interpreter.asked == [("Home game Friday.", DATA_DAY)]
 
 
+def test_a_day_picked_on_the_calendar_is_written_into_the_note_and_becomes_the_events_date(store, manager):
+    result = submit_note(store, ACCESS, manager, "Home game.", MockInterpreter(), CONFIG,
+                         event_start=day(60))
+    assert result.status == "interpreted"
+    assert one(store, "SELECT note_text FROM note") == (f"Home game. (event date: {day(60)})",)
+    assert one(store, "SELECT start_date, end_date FROM event_candidate") == (str(day(60)), str(day(60)))
+    assert one(store, "SELECT detail FROM audit_log WHERE action = 'submit_note'")[0] == (
+        f"{len(f'Home game. (event date: {day(60)})')} characters, for {day(60)}")
+
+
+def test_a_range_picked_on_the_calendar_gives_the_event_both_dates(store, manager):
+    submit_note(store, ACCESS, manager, "Town festival.", MockInterpreter(), CONFIG,
+                event_start=day(61), event_end=day(63))
+    assert one(store, "SELECT note_text FROM note") == (f"Town festival. (event dates: {day(61)} to {day(63)})",)
+    assert one(store, "SELECT start_date, end_date FROM event_candidate") == (str(day(61)), str(day(63)))
+    assert one(store, "SELECT detail FROM audit_log WHERE action = 'submit_note'")[0].endswith(
+        f", for {day(61)} to {day(63)}")
+
+
+def test_a_one_day_range_reads_as_a_single_date(store, manager):
+    submit_note(store, ACCESS, manager, "Home game.", MockInterpreter(), CONFIG,
+                event_start=day(60), event_end=day(60))
+    assert one(store, "SELECT note_text FROM note")[0].endswith("(event date: " + str(day(60)) + ")")
+
+
+def test_the_interpreter_is_sent_only_the_composed_text_and_the_datas_date(store, manager):
+    interpreter = FakeInterpreter(answer=home_game(day(60)))
+    submit_note(store, ACCESS, manager, "Home game.", interpreter, CONFIG, event_start=day(60))
+    assert interpreter.asked == [(f"Home game. (event date: {day(60)})", DATA_DAY)]
+
+
+def test_the_picked_day_beats_a_weekday_typed_in_the_note(store, manager):
+    # day(56) is a Monday, so "Friday" alone would mean day(60); the manager picked day(62).
+    submit_note(store, ACCESS, manager, "Home game Friday.", MockInterpreter(), CONFIG, event_start=day(62))
+    assert one(store, "SELECT start_date FROM event_candidate")[0] == str(day(62))
+
+
+@pytest.mark.parametrize("start, end, message", [
+    (day(54), None, "can be entered from"),                  # before the window (yesterday is day 55)
+    (day(71), None, "can be entered from"),                  # after it (14 days ahead is day 70)
+    (day(60), day(71), "can be entered from"),               # a range that runs past it
+    (day(62), day(60), "cannot end before it starts"),
+    (None, day(60), "first day of the event"),
+])
+def test_a_day_outside_the_window_or_a_backwards_range_is_refused_before_anything_is_saved(
+        store, manager, start, end, message):
+    before = audit_count(store)
+    with pytest.raises(ReviewError, match=message):
+        submit_note(store, ACCESS, manager, "Home game.", MockInterpreter(), CONFIG,
+                    event_start=start, event_end=end)
+    assert one(store, "SELECT COUNT(*) FROM note")[0] == 0 and audit_count(store) == before
+
+
+def test_the_edges_of_the_window_are_allowed(store, manager):
+    submit_note(store, ACCESS, manager, "Home game.", MockInterpreter(), CONFIG, event_start=day(55))
+    submit_note(store, ACCESS, manager, "Festival.", MockInterpreter(), CONFIG, event_start=day(70))
+    assert one(store, "SELECT COUNT(*) FROM note")[0] == 2
+
+
+def test_a_picked_day_still_needs_some_text_and_a_staff_user_still_cannot_submit(store, manager, staff):
+    with pytest.raises(ReviewError, match="note is required"):
+        submit_note(store, ACCESS, manager, "  ", MockInterpreter(), CONFIG, event_start=day(60))
+    with pytest.raises(AccessDenied):
+        submit_note(store, ACCESS, staff, "Home game.", MockInterpreter(), CONFIG, event_start=day(60))
+    assert one(store, "SELECT COUNT(*) FROM note")[0] == 0
+
+
+def test_the_composed_note_may_not_pass_the_length_limit(store, manager):
+    with pytest.raises(ReviewError, match="longer than"):
+        submit_note(store, ACCESS, manager, "x" * 990, MockInterpreter(), CONFIG, event_start=day(60))
+
+
+def test_event_window_is_the_interpreters_window_around_the_datas_today(store):
+    assert review.event_window(store, CONFIG) == (day(55), day(70))
+    assert review.compose_note("  Home game.  ") == "Home game."
+
+
 def test_note_ids_count_up_and_a_blank_or_long_note_is_refused(store, manager):
     submit_note(store, ACCESS, manager, "Home game Friday.", MockInterpreter(), CONFIG)
     assert submit_note(store, ACCESS, manager, "Back door sticky.", MockInterpreter(), CONFIG).note_id == "UI-2"
