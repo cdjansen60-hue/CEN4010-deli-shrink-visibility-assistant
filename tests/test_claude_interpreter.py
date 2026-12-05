@@ -269,3 +269,13 @@ def test_the_prompt_tells_the_model_to_use_an_explicit_date_exactly():
     assert "YYYY-MM-DD" in prompt and "use exactly that date" in prompt
     assert "the day the manager chose" in prompt
     assert "2026" not in prompt                                 # still no store data in the prompt
+
+
+def test_tests_never_read_a_dotenv_file(tmp_path, monkeypatch):
+    # A developer's .env (even one folder up) must not put a real key into a test.
+    import os
+    from dotenv import load_dotenv
+    (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-not-real\n")
+    monkeypatch.chdir(tmp_path)
+    load_dotenv()
+    assert "ANTHROPIC_API_KEY" not in os.environ

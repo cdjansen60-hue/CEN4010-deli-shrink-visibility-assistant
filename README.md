@@ -76,7 +76,7 @@ Then sign in at http://localhost:8501 with `demo-manager` and `demo-password`, a
 .venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo/next_day
 ```
 
-It prints each stage: the files load, the day's note is read, the forecast and risk engine run, and the week that just ended is calibrated, ending in "Pipeline run …: ok". Click anything on the dashboard (it does not update on its own): the large date moves from Sun 2026-11-15 to Mon 2026-11-16, the Change column compares the two days, and a note about a playoff game is now waiting on Notes and events.
+It prints each stage: the files load, the day's note is read, the forecast and risk engine run, and the week that just ended is calibrated, ending in "Pipeline run …: ok". Then make the dashboard reload: click on an empty part of the page and press **R**, or choose Rerun from the ⋮ menu at the top right. It does not update on its own, and switching tabs does not reload it. The large date then moves from Sun 2026-11-15 to Mon 2026-11-16, the Change column compares the two days, and a note about a playoff game is now waiting on Notes and events.
 
 A short path through the dashboard then shows most of what it does:
 
@@ -98,7 +98,7 @@ A short path through the dashboard then shows most of what it does:
 - The second loads the demo's history files again, which are already in the database, so the run stops with "no new sales data", as it would on a day the files never arrive. Running the `next_day` command a second time does the same.
 - The third points at a folder that does not exist, so the sales file is missing, a real failure rather than a simulated one.
 
-Each command prints its stages and the result. Then click anything on the dashboard (it does not update on its own): a red banner above the tabs says the results are not current, which stage failed and why, and how old the results shown are, and the large date reads "Last good data". As the manager, press Refresh forecasts to clear it, since a successful run makes the page current again. Note the `--db data/demo.db`: without it the command uses `data/deli.db`, a different database from the one the demo dashboard shows.
+Each command prints its stages and the result. Then reload the dashboard the same way, by pressing **R** or choosing Rerun from the ⋮ menu (switching tabs is not enough): a red banner above the tabs says the results are not current, which stage failed and why, and how old the results shown are, and the large date reads "Last good data". As the manager, press Refresh forecasts to clear it, since a successful run makes the page current again. Note the `--db data/demo.db`: without it the command uses `data/deli.db`, a different database from the one the demo dashboard shows.
 
 ## Running it step by step
 
