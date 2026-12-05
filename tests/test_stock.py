@@ -30,6 +30,27 @@ def test_sales_come_from_the_oldest_expiration_first_not_the_first_received():
     assert remaining(result) == {"L1": 10, "L2": 7}
 
 
+def test_the_as_of_days_sales_are_not_counted_because_the_projection_counts_that_day():
+    # A run for a past date has that day's sales loaded already. The projection subtracts the
+    # day's demand, so the replay must stop before them or the day is counted twice.
+    lots = [lot("L1", 20, 0, 9)]
+    with_day = replay_item("ITM1", lots, {day(1): 3, day(2): 4, day(3): 5}, [], as_of=day(2))
+    without = replay_item("ITM1", lots, {day(1): 3}, [], as_of=day(2))
+    assert remaining(with_day) == remaining(without) == {"L1": 17}
+
+
+def test_deliveries_and_discards_on_the_as_of_day_still_count():
+    lots = [lot("L1", 5, 0, 2), lot("L2", 10, 2, 9)]       # L2 arrives the as-of morning
+    result = replay_item("ITM1", lots, {day(0): 1, day(1): 1, day(2): 4}, [(day(2), "S1", 3)],
+                         as_of=day(2))
+    assert remaining(result) == {"L1": 0, "L2": 10}        # L1's leftover 3 scanned out that morning
+
+
+def test_a_lot_with_nothing_sellable_on_the_as_of_morning_is_a_no_stock_day():
+    result = replay_item("ITM1", [lot("L1", 2, 0, 9)], {day(0): 2, day(1): 7}, [], as_of=day(1))
+    assert day(1) in result.no_stock_days and not exception_types(result)    # 7 sold on day 1: not counted
+
+
 def test_a_sale_runs_over_into_the_next_lot():
     lots = [lot("A", 6, 0, 2), lot("B", 8, 0, 6)]         # the S2 lots
     result = replay_item("ITM1", lots, {day(0): 4, day(1): 4}, [], as_of=day(2))

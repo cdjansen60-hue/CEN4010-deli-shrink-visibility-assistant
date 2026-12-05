@@ -69,7 +69,10 @@ def take(lots, qty):
 
 
 def replay_item(item_id, lots, sales, discards, as_of):
-    """Replay one item up to and including the as-of date.
+    """Replay one item through the as-of date, except that day's sales: the projection starts with
+    the as-of date's demand, so counting its sales here as well would count the day twice. In daily
+    operation the as-of date has no sales yet; a run for a past date does, and used to lose a day of
+    stock. Deliveries and discards on the as-of date are counted.
 
     lots: LotStock objects (their remaining quantity is ignored; the replay starts from the
     received quantity and works on copies). sales: {date: quantity sold}. discards: a list of
@@ -96,7 +99,7 @@ def replay_item(item_id, lots, sales, discards, as_of):
                           key=LotStock.order_key)
         if not sellable:
             result.no_stock_days.add(day)
-        qty_sold = sales.get(day, 0)
+        qty_sold = sales.get(day, 0) if day < as_of else 0      # not the as-of day's: see above
         if qty_sold > EPSILON:
             unplaced = take(sellable, qty_sold)
             if unplaced > EPSILON:
