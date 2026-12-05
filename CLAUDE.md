@@ -38,10 +38,10 @@ If code and the design report disagree, do not silently pick one. Flag it, and r
 ## Build order (report Section 8.1)
 
 1. Synthetic data generator with documented injected effects (weekday, holiday, events, several lots per item, discards).
-2. Data store, ingestion, exception queue (C1, C2).
-3. Baseline forecast and lot risk engine (C5).
-4. ML forecast and backtest (C4).
-5. Context signals, event interpreter, confirmation gate (C3).
+1. Data store, ingestion, exception queue (C1, C2).
+1. Baseline forecast and lot risk engine (C5).
+1. ML forecast and backtest (C4).
+1. Context signals, event interpreter, confirmation gate (C3).
 6. Dashboard review and action log (C7, C8).
 7. Weekly calibration and pattern detection (C6).
 8. Failure handling and performance.
@@ -58,7 +58,7 @@ Each step is done when its evidence items (E1..E14) pass. Write the test for an 
 - Built and tested: `src/pipeline_config.py` + `data/pipeline_config.yaml`; `src/stock.py` (per-lot FIFO replay, `unmatched_discard` and `sales_exceed_stock` exceptions, no-stock days); `src/baseline.py` (same-weekday mean, `insufficient_history` exception, gap labels and suppression); `src/risk.py` (projection, threshold, ranking, `run`/`forecast`/`flag` tables, `python -m src.risk`). 109 tests pass. E3 passes at engine level (S1 4.0 lb flagged; S2 lot A 2.0 lb flagged and ranked first, lot B not flagged) and end to end on generated data (S1 and lot A always flagged, lot B never, over nine runs). The replay matches the generator's per-lot truth on every item with no injected defect. Skipping no-stock days roughly halves the baseline's error against true demand and brings S1 to S3 to 0.95 to 1.02 of true demand (0.75 to 0.89 without). The tests were checked by breaking the code on purpose (6 ways in the replay, 5 in the baseline, 11 in the risk engine).
 - Known limit: a lost sales row or delivery leaves the stock estimate wrong for that item afterwards (phantom stock can hide a later no-stock discard).
 - Not done: a daily pipeline command that ingests, runs the risk engine and writes everything (step 8 territory; `python -m src.ingest` then `python -m src.risk` do it in two steps for now), the dashboard (step 6), and performance at 500 items (E11). Flag review status does not carry over between runs yet (each run writes its own flags); that is a step 6 question. Suggested commits: config, replay with the `db.py` helper, baseline, risk engine, docs.
-- Report changes go through `docs/report-changes.md`: R1 to R7 are Approved and already in the reading copy; R8 to R10 (from step 5) are Approved 2026-12-05 but NOT yet in the reading copy (ask Caleb before editing it). The real report still needs all the approved ones (Caleb's Claude App does that).
+- Report changes go through `docs/report-changes.md`: R1 to R7 are Approved and already in the reading copy; R8 to R10 (from step 5) are Approved 2026-12-05 and in the reading copy. The real report still needs all the approved ones (Caleb's Claude App does that).
 
 Step 2 behavior to remember: bad rows go to the exception queue and the rest of the file loads; a missing file or column rejects the file; a lot with a blank expiration is stored with NULL and raises `missing_expiration`; missing sales days go in `data_gap` (never zeros) with one `missing_sales_day` exception per run of days; identical files are skipped on re-load and a same-key, different-value row raises `conflict`; employee IDs are never stored. Known limits: a missing first sales day for an item is undetectable; gap exceptions are not auto-resolved; performance at 500 items (E11) is untested.
 
@@ -75,11 +75,10 @@ Step 2 behavior to remember: bad rows go to the exception queue and the rest of 
 - Not validated: the real Claude interpreter (no API call was made; the request shape is tested with a fake client only, and whether the API accepts `output_config` with both `format` and `effort` on this model is unconfirmed), E6 on the real interpreter (needs a key and a small paid run: `python -m scripts.eval_interpreter --real`), and the dashboard side of notes and confirmation (step 6).
 
 **Paused 2026-12-05. Resume here.** Steps 1 to 5 are committed (step 5 has three commits; its docs are a fourth). Open items, all for Caleb:
-1. Say whether to update the reading copy for R8 to R10, which Caleb approved on 2026-12-05 (the entries in `docs/report-changes.md` are marked Approved; the copy is not yet changed).
-2. Confirm the FR-4 holiday tolerance of 0.2 (the AI's proposal), and fill in the review cells still marked `_(add after your review of the code)_` in the AI log (steps 3, 4 and 5, plus the scaffolding and 2026-11-18 rows).
-3. Decide whether to run E6 on the real interpreter: it needs `ANTHROPIC_API_KEY` in `.env` and a small paid run of 36 short synthetic notes (`python -m scripts.eval_interpreter --real`). It also settles whether the API accepts the request as written, which is unverified.
-4. Decide whether to enable the server-side refusal fallbacks for the Claude interpreter (left off, see step 5), and whether to leave the generator's S3 anchor at 1.5 lb/day (the S3 lot is then never flagged; S3 is proven by hand numbers instead).
-5. The real report (kept outside the repo) still needs R1 to R10 applied by Caleb's Claude App, with Figures 1 and 2 checked for weather-feed, model and interval labels.
+1. Confirm the FR-4 holiday tolerance of 0.2 (the AI's proposal), and fill in the review cells still marked `_(add after your review of the code)_` in the AI log (steps 3, 4 and 5, plus the scaffolding and 2026-11-18 rows).
+2. Decide whether to run E6 on the real interpreter: it needs `ANTHROPIC_API_KEY` in `.env` and a small paid run of 36 short synthetic notes (`python -m scripts.eval_interpreter --real`). It also settles whether the API accepts the request as written, which is unverified.
+3. Decide whether to enable the server-side refusal fallbacks for the Claude interpreter (left off, see step 5), and whether to leave the generator's S3 anchor at 1.5 lb/day (the S3 lot is then never flagged; S3 is proven by hand numbers instead).
+4. The real report (kept outside the repo) still needs R1 to R10 applied by Caleb's Claude App, with Figures 1 and 2 checked for weather-feed, model and interval labels.
 Then step 6 (dashboard, C7 and C8: notes entry and confirmation by a person, the "Mock interpreter" label, tier 2 labels, exceptions, review status, the action log, roles) or step 7 (weekly calibration and pattern detection). Not yet tested anywhere: performance at 500 items (E11).
 
 **Environment:** the scratch venvs used in earlier sessions lived in a temporary folder and may be gone. To run anything: create a venv on Python 3.13, `pip install -r requirements.txt`, run `pytest` from the repo root (the `scripts` and `tests` packages must be importable). The full suite takes about 2 minutes. Tests never call the Anthropic API: `tests/conftest.py` removes the key and makes building a real client fail. Delete any old `data/deli.db` after a schema change (the schema does not migrate). On this Windows setup a very long shell heredoc (a big Python script or file pasted into a Bash command) can fail to parse before running anything; write files with the Write or Edit tools instead. A script that rewrites a source file must keep its line endings (use bytes), or it turns CRLF files into LF.

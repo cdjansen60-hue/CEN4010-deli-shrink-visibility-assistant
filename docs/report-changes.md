@@ -125,7 +125,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R8. A note can be judged "not an event"
 
-- **Status:** Approved 2026-12-05 (reading copy not yet updated; real report not yet changed)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** I2 gives the interpreter no way to say that a note is not an event. In the generated notes 15 of 36 are not events (maintenance, staffing, deliveries) or are uncertain ("Might be a game this weekend, not sure."). If every note had to become a candidate, the manager would be asked to confirm "back door sticky" as some event, and an uncertain note could reach the forecast. With a "not an event" answer such a note creates no candidate and is kept with the interpreter's reason.
 - **Where and what (four edits and an Appendix B row):**
 
@@ -155,7 +155,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R9. An event is used only from the day it was confirmed
 
-- **Status:** Approved 2026-12-05 (reading copy not yet updated; real report not yet changed)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** A manager usually writes a note a day or two before an event. The forecast, its training data and the backtest must not use a confirmation that did not yet exist, or the backtest would look better than real operation. The prototype applies the rule everywhere: an event counts only for forecasts made on or after the day a manager confirmed it.
 - **Where:** Section 7.3, "Processing rules", the "Event features" bullet.
 - **Current text:** "**Event features.** A confirmed event adds its type, direction, and magnitude to the forecast features for its dates. The model learns the size of each effect from comparable past events in the history."
@@ -168,7 +168,7 @@ Already applied by Caleb before this file existed: the Section 4.2 "Missing sale
 
 ## R10. Two limitations about events and the interpreter
 
-- **Status:** Approved 2026-12-05 (reading copy not yet updated; real report not yet changed)
+- **Status:** Approved 2026-12-05 (reading copy updated; real report not yet changed)
 - **Why:** Both follow from what the prototype measured. `python -m scripts.check_event_benefit` shows that on the default synthetic data confirmed events change nothing when they are known only at a Monday cutoff (forecasting the next two weeks), and cut the forecast error by about 9% when each is known the day before. And E6 can only be measured on notes I generated; with the mock interpreter its scores say nothing about a language model.
 - **Where:** Section 2.10, two new bullets directly after the "The model learns an effect only from enough examples" bullet.
 - **New bullets:**
