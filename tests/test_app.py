@@ -554,8 +554,10 @@ def test_events_are_boxed_in_the_calendars_colors_by_status(world):
 
 def test_a_clicked_days_events_use_the_same_colors(world):
     add_candidates(world)
+    before = [box for box in event_boxes(start(world, "maria")) if "Festival" in box[1]]
     page = click(start(world, "maria"), f"cal-{day(59).isoformat()}")
     day_boxes = [box for box in event_boxes(page) if "Festival" in box[1]]
+    assert len(day_boxes) == len(before) + 1                          # the day panel draws its own box
     assert YELLOW in {color for color, _ in day_boxes}
     page = click(page, f"cal-{day(60).isoformat()}")                  # clicking another day replaces it
     assert any(color == RED and "Promotion" in text for color, text in event_boxes(page))
@@ -644,6 +646,7 @@ def test_the_reports_tab_shows_the_weekly_calibration_and_the_pattern_with_its_s
     text = "\n".join(readable(m.value) for m in tab.markdown) + "\n".join(c.value for c in tab.caption)
     assert "Weekly calibration" in "\n".join(s.value for s in tab.subheader)
     assert "no discard is tied to a lot" in text and "3 days before it expired" in text
+    assert "matched to projections by item and week only" in text
     labels = [e.label for e in tab.expander]
     assert labels[0] == "Roast beef: 3 weeks, 2026-06-29 to 2026-07-19, 5.5 lb discarded"
     assert labels[1] == "Week of 2026-07-20 to 2026-07-26: nothing expired or discarded"
@@ -667,6 +670,53 @@ def test_staff_see_the_same_report(world):
     add_calibration(world)
     tab = report_tab(start(world, "sam"))
     assert tab.expander[0].label.startswith("Roast beef: 3 weeks")
+
+
+# ------------------------------------------------------------------ gaps found by the mutation check
+def test_staff_see_a_waiting_event_without_confirm_or_reject(world):
+    add_candidates(world)
+    page = start(world, "sam")
+    assert any(b.label == "Confirm" for b in start(world, "maria").button)          # the manager has them
+    assert not {"Confirm", "Reject", "Confirm with changes"} & {b.label for b in page.button}
+
+
+def test_a_day_before_the_allowed_window_cannot_be_submitted(world):
+    page = click(start(world, "maria"), f"cal-{day(54).isoformat()}")               # two days before today
+    assert any("An event can be entered from 2026-07-26" in i.value for i in page.info)
+    assert button(page, "Submit note").disabled
+
+
+def test_a_waiting_events_tooltip_says_it_is_waiting(world):
+    add_candidates(world)
+    assert "Festival (waiting for a decision)" in day_button(start(world, "maria"), 59).help
+
+
+def test_an_edited_events_box_shows_what_was_proposed_originally(world):
+    add_candidates(world)
+    world.execute("UPDATE event_candidate SET proposed_json = ? WHERE note_id = 'N4'",
+                  ('{"event_type": "severe_weather", "magnitude": "small", "direction": "lower"}',))
+    world.commit()
+    boxes = [text for color, text in event_boxes(start(world, "maria")) if "Severe weather" in text]
+    assert boxes and "Proposed originally: event type severe_weather, magnitude small, direction lower" in boxes[0]
+
+
+def test_choosing_the_week_comparison_changes_the_run_compared_with(world):
+    run_risk(world, CONFIG, as_of=day(57))
+    run_risk(world, CONFIG, as_of=day(63))
+    world.commit()
+    page = start(world, "maria")
+    assert "Compared with run 2" in texts(page)
+    next(s for s in page.selectbox if s.label == "Compare with").select("the run nearest a week earlier")
+    page.run()
+    assert "Compared with run 1" in texts(page)
+
+
+def test_staff_have_no_refresh_button_even_after_one_was_asked_for(world):
+    page = AppTest.from_file(APP, default_timeout=60)
+    page.session_state["user"] = authenticate(world, ACCESS, "sam", PASSWORD)
+    page.session_state["confirm_refresh"] = True
+    page.run()
+    assert not {"Refresh forecasts", "Refresh now", "Cancel"} & set(labels(page))
 
 
 # ------------------------------------------------------------------ exceptions and the log

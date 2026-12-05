@@ -923,7 +923,7 @@ def calibration_report(connection):
     for (week, item_id, projected_qty, discarded_qty, variance, over, lots_expired, lots_projected,
          lead_days) in connection.execute(
             "SELECT week_start, item_id, projected_qty, discarded_qty, variance, over, lots_expired, "
-            "lots_projected, lead_days FROM calibration ORDER BY week_start DESC, item_id"):
+            "lots_projected, lead_days FROM calibration ORDER BY item_id"):     # grouped by week below
         unit = units[item_id]
         lead = lead_days
         by_week.setdefault(week, []).append(CalibrationRow(
