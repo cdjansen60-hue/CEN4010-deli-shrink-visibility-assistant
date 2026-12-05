@@ -38,10 +38,17 @@ def qty_text(value, unit):
     return f"{num_text(value, unit)} {unit}".strip()
 
 
+def tolerance_for(unit):
+    """How small a change in a projection has to be to count as no change: the amount that would
+    show as zero in this unit."""
+    return COUNT_CHANGE_TOLERANCE if unit in COUNT_UNITS else CHANGE_TOLERANCE
+
+
 def signed_text(value, unit):
     sign = "-" if value < 0 and num_text(value, unit).lstrip("-") not in ("0", "0.0") else "+"
     return f"{sign}{num_text(abs(value), unit)} {unit}".strip()
 CHANGE_TOLERANCE = 0.05          # a change in projected unsold smaller than this is "Unchanged"
+COUNT_CHANGE_TOLERANCE = 0.5     # for a count (shown as a whole number), half a unit: it would show as 0
 REASON_MAX_CHARS = 160
 COMPARE_PREVIOUS, COMPARE_WEEK = "previous", "week"
 ONE_DAY = dt.timedelta(days=1)
@@ -332,14 +339,12 @@ def _row(connection, sql, args=()):
     return connection.execute(sql, args).fetchone()
 
 
-def reason_text(stock, unit, projected_value, low, high):
-    """The one-line reason on a flag: one sentence (NFR-2 allows two). The item, lot and days are
-    in their own columns, so the reason only says how much is likely to be left."""
-    head = (f"About {qty_text(projected_value, unit)} of the {qty_text(stock, unit)} on hand is "
-            "projected to be left at expiry")
-    if low is not None and high is not None:
-        return f"{head} (range {num_text(low, unit)} to {qty_text(high, unit)})."
-    return f"{head}, at the baseline pace."
+def reason_text(stock, unit, projected_value, threshold):
+    """The one-line reason on a flag: one short sentence (NFR-2 allows two). The item, lot, days and
+    range are in their own columns, so the reason says why this lot is on the list: the projected
+    leftover is over its flag threshold."""
+    return (f"Projected {qty_text(projected_value, unit)} of {qty_text(stock, unit)} unsold, "
+            f"over the {qty_text(threshold, unit)} threshold.")
 
 
 # ------------------------------------------------------------------ runs and comparison
@@ -461,7 +466,8 @@ def _change(now, previous_row, previous_as_of, unit):
         return Change("New", None, None, previous_as_of)
     before = previous_row[0]
     delta = now - before
-    kind = "Worse" if delta > CHANGE_TOLERANCE else "Better" if delta < -CHANGE_TOLERANCE else "Unchanged"
+    tolerance = tolerance_for(unit)
+    kind = "Worse" if delta > tolerance else "Better" if delta < -tolerance else "Unchanged"
     return Change(kind, projected(before, unit), projected(delta, unit), previous_as_of)
 
 
@@ -476,21 +482,22 @@ def _flag_rows(connection, run_id, as_of, previous):
              "flag.days_to_expiration, lot.expiration_date, flag.estimated_stock, "
              "flag.projected_unsold, flag.projected_unsold_low, flag.projected_unsold_high, "
              "flag.projected_unsold_no_events, flag.status, flag.forecast_source, "
-             "lot.received_qty, item.selling_unit "
+             "lot.received_qty, item.selling_unit, flag.threshold "
              "FROM flag JOIN lot ON lot.line_id = flag.line_id JOIN item ON item.item_id = lot.item_id "
              "WHERE flag.run_id = ? ORDER BY flag.rank")
     for (flag_id, rank, item_id, description, line_id, days, expiration, stock, unsold, low, high,
-         no_events, flag_status, source, received, unit) in connection.execute(query, (run_id,)):
+         no_events, flag_status, source, received, unit, threshold) in connection.execute(query,
+                                                                                         (run_id,)):
         expiration_date = _date(expiration)
         status, who, when, decision = _lot_status(connection, line_id, flag_status,
                                                   expiration_date, as_of)
         change = _change(unsold, previous_flags.get(line_id), previous[1], unit) if previous else None
         note = None
-        if status == "dismissed" and decision and abs(unsold - decision[3]) > CHANGE_TOLERANCE:
+        if status == "dismissed" and decision and abs(unsold - decision[3]) > tolerance_for(unit):
             note = (f"Dismissed at {qty_text(decision[3], unit)} projected unsold; "
                     f"now {qty_text(unsold, unit)}.")
         line = None
-        if no_events is not None and abs(no_events - unsold) > CHANGE_TOLERANCE:
+        if no_events is not None and abs(no_events - unsold) > tolerance_for(unit):
             line = (f"Without confirmed events this lot would project {qty_text(no_events, unit)} "
                     f"unsold; with them {qty_text(unsold, unit)}.")
         rows.append(FlagRow(
@@ -499,7 +506,7 @@ def _flag_rows(connection, run_id, as_of, previous):
             projected(low, unit) if low is not None else None,
             projected(high, unit) if high is not None else None,
             status, who, when, source,
-            reason_text(stock, unit, unsold, low, high),
+            reason_text(stock, unit, unsold, threshold),
             change, _chips_for(effects, as_of, expiration_date), line, note))
     return tuple(rows)
 
@@ -560,9 +567,9 @@ def flag_list(connection, compare=COMPARE_PREVIOUS, statuses=None):
 
 # ------------------------------------------------------------------ the overview of every lot
 NOT_PROJECTED = {
-    "beyond_horizon": "Not yet evaluated: expires after the forecast window",
-    "no_expiration": "No expiration date: not evaluated",
-    "no_forecast": "Not enough sales history to project",
+    "beyond_horizon": "Not evaluated: beyond forecast window",
+    "no_expiration": "Not evaluated: no expiration date",
+    "no_forecast": "Not evaluated: too little sales history",
 }
 
 
@@ -573,7 +580,7 @@ def _overview_status(status, flagged, rank, flag_status, threshold, unit):
         text = f"Flagged (priority {rank})"
         return text if flag_status in (None, "open") else f"{text}, {flag_status}"
     if status == "suppressed":
-        return "Not flagged: recent sales data is missing"
+        return "Not flagged: sales data missing"
     return NOT_PROJECTED[status]
 
 

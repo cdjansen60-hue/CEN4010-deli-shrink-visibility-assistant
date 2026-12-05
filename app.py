@@ -76,47 +76,46 @@ def render_sign_in(connection, access_config):
 
 
 # ------------------------------------------------------------------ sidebar and header
-def render_sidebar(connection, access_config, config, user, is_manager):
-    with st.sidebar:
-        st.write(f"**{user.display_name}**  \n{user.role}, {user.store_id} / {user.department}")
-        if st.button("Sign out"):
-            st.session_state.pop("user", None)
+def render_account_bar(connection, access_config, config, user, is_manager):
+    """Who is signed in, the Refresh forecasts button (managers only) and Sign out, in one row
+    across the top so the tables below get the whole width of the page."""
+    who, refresh_slot, sign_out = st.columns([6, 2, 1])
+    role_note = "" if is_manager else ". Your role is read-only."
+    who.caption(f"Signed in as **{user.display_name}** ({user.role}, {user.store_id} / "
+                f"{user.department}){role_note}")
+    confirming = is_manager and st.session_state.get("confirm_refresh")
+    if is_manager and not confirming and refresh_slot.button(
+            "Refresh forecasts",
+            help="A confirmed event reaches the forecast at the next refresh or daily run."):
+        st.session_state["confirm_refresh"] = True
+        st.rerun()
+    if sign_out.button("Sign out"):
+        st.session_state.pop("user", None)
+        st.rerun()
+    if confirming:
+        st.warning(REFRESH_WARNING)
+        yes, no, _ = st.columns([1, 1, 6])
+        if yes.button("Refresh now"):
+            st.session_state["confirm_refresh"] = False
+            with st.spinner("Refreshing the forecasts..."):
+                result = attempt(lambda: review.refresh(connection, access_config, user, config))
+            if result:
+                flash(f"Refreshed: run {result.run_id}, {len(result.flags)} flags, "
+                      f"{result.forecast_source} forecast.")
             st.rerun()
-        st.divider()
-        if not is_manager:
-            st.caption("Your role is read-only.")
-            return
-        if st.session_state.get("confirm_refresh"):
-            st.warning(REFRESH_WARNING)
-            yes, no = st.columns(2)
-            if yes.button("Refresh now"):
-                st.session_state["confirm_refresh"] = False
-                with st.spinner("Refreshing the forecasts..."):
-                    result = attempt(lambda: review.refresh(connection, access_config, user, config))
-                if result:
-                    flash(f"Refreshed: run {result.run_id}, {len(result.flags)} flags, "
-                          f"{result.forecast_source} forecast.")
-                st.rerun()
-            if no.button("Cancel"):
-                st.session_state["confirm_refresh"] = False
-                st.rerun()
-        elif st.button("Refresh forecasts"):
-            st.session_state["confirm_refresh"] = True
+        if no.button("Cancel"):
+            st.session_state["confirm_refresh"] = False
             st.rerun()
-        st.caption("A confirmed event reaches the forecast at the next refresh or daily run.")
 
 
 def render_run_header(header):
-    st.write(f"**Run {header.run_id}**, data as of **{header.as_of}** "
-             f"(started {header.started_at[:16].replace('T', ' ')} UTC). "
-             "Dates here are the data's dates, not today's.")
-    st.write(header.forecast_label)
+    compared = (f"Compared with run {header.previous_run_id} (data as of {header.previous_as_of})."
+                if header.previous_run_id else "No earlier run to compare with.")
+    st.markdown(f"**Run {header.run_id}**, data as of **{header.as_of}** "
+                f"(started {header.started_at[:16].replace('T', ' ')} UTC). "
+                f"Dates here are the data's dates, not today's.  \n{header.forecast_label}.  \n{compared}")
     if header.forecast_reason:
         st.caption(header.forecast_reason)
-    if header.previous_run_id:
-        st.write(f"Compared with run {header.previous_run_id} (data as of {header.previous_as_of}).")
-    else:
-        st.write("No earlier run to compare with.")
     for label, dates, who in header.events_confirmed_since:
         st.info(f"Confirmed since the previous run: {label}, {dates} (by {who}).")
 
@@ -140,32 +139,33 @@ def flag_table(rows):
         "Item": row.item_description,
         "Lot": row.line_id,
         "Expires in": row.days_to_expiration.text,
-        "On hand (est.)": row.estimated_stock.text,
         "Unsold at expiry (projected)": row.projected_unsold.text
                                         + spread_text(row.projected_low, row.projected_high),
+        "Reason": row.reason,
+        "Status": row.status,
         "Change": views.describe_change(row.change),
         "Events": views.describe_chips(row.chips),
-        "Status": row.status,
-        "Reason": row.reason,
     } for row in rows]
 
 
+# Widths are in pixels and add up to about 1,350. The table does not shrink to fit, so the order
+# matters on a narrow window: the Reason sits beside the number it explains, and Change and
+# Events, which a manager can also read in the flag's detail, are last.
 FLAG_COLUMNS = {
     "Priority": st.column_config.NumberColumn(
-        "Priority", width="small", format="%d",
+        "Priority", width=70, format="%d",
         help="1 is the most urgent: the lot that expires soonest. Lots that expire on the same "
              "day are ordered by how much is projected to go unsold, largest first."),
-    "Item": st.column_config.TextColumn("Item", width="medium"),
-    "Lot": st.column_config.TextColumn("Lot", width="small"),
-    "Expires in": st.column_config.TextColumn("Expires in", width="small"),
-    "On hand (est.)": st.column_config.TextColumn("On hand (est.)", width="small"),
+    "Item": st.column_config.TextColumn("Item", width=170),
+    "Lot": st.column_config.TextColumn("Lot", width=90),
+    "Expires in": st.column_config.TextColumn("Expires in", width=80),
     "Unsold at expiry (projected)": st.column_config.TextColumn(
-        "Unsold at expiry (projected)", width="medium",
+        "Unsold at expiry (projected)", width=190,
         help="What is projected to be left when the lot expires, with the likely range."),
-    "Change": st.column_config.TextColumn("Change", width="medium"),
-    "Events": st.column_config.TextColumn("Events", width="medium"),
-    "Status": st.column_config.TextColumn("Status", width="small"),
-    "Reason": st.column_config.TextColumn("Reason", width="large"),
+    "Reason": st.column_config.TextColumn("Reason", width=360),
+    "Status": st.column_config.TextColumn("Status", width=70),
+    "Change": st.column_config.TextColumn("Change", width=190),
+    "Events": st.column_config.TextColumn("Events", width=170),
 }
 
 
@@ -183,27 +183,37 @@ def overview_table(rows):
         "Will sell (projected)": row.will_sell.text if row.will_sell else "",
         "Unsold at expiry (projected)": (row.unsold.text + spread_text(row.low, row.high)
                                          if row.unsold else ""),
-        "Change": views.describe_change(row.change) if row.change else "",
         "Status": row.status,
+        "Change": views.describe_change(row.change) if row.change else "",
     } for row in rows]
 
 
 OVERVIEW_COLUMNS = {
-    "Item": st.column_config.TextColumn("Item", width="medium"),
-    "Lot": st.column_config.TextColumn("Lot", width="small"),
-    "Expires": st.column_config.TextColumn("Expires", width="medium"),
-    "On hand (est.)": st.column_config.TextColumn("On hand (est.)", width="small"),
+    "Item": st.column_config.TextColumn("Item", width=150),
+    "Lot": st.column_config.TextColumn("Lot", width=85),
+    "Expires": st.column_config.TextColumn("Expires", width=135),
+    "On hand (est.)": st.column_config.TextColumn("On hand (est.)", width=100),
     "Will sell (projected)": st.column_config.TextColumn(
-        "Will sell (projected)", width="small",
+        "Will sell (projected)", width=120,
         help="What is projected to sell before the lot expires: on hand less what is left over."),
     "Unsold at expiry (projected)": st.column_config.TextColumn(
-        "Unsold at expiry (projected)", width="medium",
+        "Unsold at expiry (projected)", width=170,
         help="What is projected to be left when the lot expires, with the likely range. Flags are "
              "decided on this number."),
-    "Change": st.column_config.TextColumn("Change", width="medium"),
-    "Status": st.column_config.TextColumn("Status", width="large"),
+    "Status": st.column_config.TextColumn("Status", width=240),
+    "Change": st.column_config.TextColumn("Change", width=175),
 }
 SHOW_OPTIONS = ("All lots", "Flagged only", "Not flagged")
+
+
+ROW_PIXELS = 35
+
+
+def table_height(row_count, most=None):
+    """A height that shows every row, so the table does not scroll inside itself. `most` caps it
+    for a long table, which then scrolls."""
+    full = ROW_PIXELS * (row_count + 1) + 3
+    return min(full, most) if most else full
 
 
 def render_overview(connection, compare):
@@ -211,31 +221,34 @@ def render_overview(connection, compare):
     if summary is None:
         st.info("No run yet. Run `python -m src.risk` or ask a manager to refresh.")
         return
-    st.subheader("Everything on hand, soonest expiration first")
-    st.write(f"{summary.lots} lots with stock: **{summary.flagged} flagged**, "
-             f"{summary.not_evaluated} not projected (see Status). Flags are on the Flags tab.")
-    st.caption(LEGEND)
-    show = st.selectbox("Show", SHOW_OPTIONS)
+    left, right = st.columns([3, 7])
+    show = left.selectbox("Show", SHOW_OPTIONS)
+    with right:
+        st.write(f"{summary.lots} lots with stock: **{summary.flagged} flagged**, "
+                 f"{summary.not_evaluated} not projected (see Status). Flags are on the Flags tab.")
+        st.caption(LEGEND)
     rows = [row for row in summary.rows
             if show == SHOW_OPTIONS[0] or (row.flagged == (show == SHOW_OPTIONS[1]))]
     if rows:
         st.dataframe(overview_table(rows), hide_index=True, width="stretch",
-                     column_config=OVERVIEW_COLUMNS)
+                     column_config=OVERVIEW_COLUMNS, height=table_height(len(rows), most=700))
     else:
         st.write("No lots match.")
 
 
 def render_flags(connection, access_config, user, is_manager, compare):
-    statuses = st.multiselect("Show flags that are", STATUSES, default=list(STATUSES))
+    left, right = st.columns([4, 6])
+    statuses = left.multiselect("Show flags that are", STATUSES, default=list(STATUSES))
     flags = views.flag_list(connection, compare, set(statuses))
     if flags is None:
         st.info("No run yet. Run `python -m src.risk` or ask a manager to refresh.")
         return
-    st.subheader(f"{len(flags.rows)} flags, soonest expiration first")
-    st.caption(LEGEND)
+    with right:
+        st.write(f"**{len(flags.rows)} flags**, soonest expiration first.")
+        st.caption(LEGEND)
     if flags.rows:
         st.dataframe(flag_table(flags.rows), hide_index=True, width="stretch",
-                     column_config=FLAG_COLUMNS)
+                     column_config=FLAG_COLUMNS, height=table_height(len(flags.rows)))
     else:
         st.write("No flags match.")
     if flags.cleared:
@@ -479,14 +492,16 @@ def main():
             return
         is_manager = user.role == "manager"
         interpreter = make_interpreter(config)
-        render_sidebar(connection, access_config, config, user, is_manager)
         st.title("Deli Shrink Visibility Assistant")
+        render_account_bar(connection, access_config, config, user, is_manager)
         show_flash()
-        compare_name = st.selectbox("Compare with", list(COMPARISONS))
+        compare_slot, info_slot = st.columns([3, 7])
+        compare_name = compare_slot.selectbox("Compare with", list(COMPARISONS))
         compare = COMPARISONS[compare_name]
         header = views.run_header(connection, None, compare)
         if header is not None:
-            render_run_header(header)
+            with info_slot:
+                render_run_header(header)
         overview_tab, flags_tab, notes_tab, exceptions_tab, log_tab, reports_tab = st.tabs(
             ["Overview", "Flags", "Notes and events", "Exceptions", "Action log", "Reports"])
         with overview_tab:

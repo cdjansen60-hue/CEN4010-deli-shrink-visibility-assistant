@@ -116,10 +116,12 @@ def test_the_flag_table_lists_the_flags_by_priority_and_marks_the_estimates(worl
     page = start(world, "maria")
     frame = table(page)
     assert list(frame["Lot"]) == ["T1", "S1"] and list(frame["Priority"]) == [1, 2]
-    assert {"On hand (est.)", "Unsold at expiry (projected)"} <= set(frame.columns)
+    assert list(frame.columns) == ["Priority", "Item", "Lot", "Expires in", "Unsold at expiry (projected)",
+                                   "Reason", "Status", "Change", "Events"]
     assert "Expires in" in frame.columns and not [c for c in frame.columns if "tier" in c]
     assert frame["Unsold at expiry (projected)"][1].startswith("2.0 lb (0.0 to 4.0 lb)")
-    assert all(len(reason) <= 110 for reason in frame["Reason"])
+    assert frame["Reason"][1] == "Projected 2.0 lb of 12.0 lb unsold, over the 1.2 lb threshold."
+    assert all(len(reason) <= 70 for reason in frame["Reason"])
     assert "estimates (tier 2 in the design report)" in texts(page) and "Run 1" in texts(page)
 
 
@@ -157,8 +159,8 @@ def test_the_landing_page_lists_every_lot_soonest_first_with_what_will_sell_and_
     assert frame["Unsold at expiry (projected)"][0].startswith("6.0 lb (")
     assert frame["Unsold at expiry (projected)"][1].startswith("2.0 lb (0.0 to 4.0 lb)")
     assert frame["Status"][0] == "Flagged (priority 1)"
-    assert frame["Status"][2] == "Not yet evaluated: expires after the forecast window"
-    assert frame["Will sell (projected)"][2] == "" and frame["Status"][4] == "No expiration date: not evaluated"
+    assert frame["Status"][2] == "Not evaluated: beyond forecast window"
+    assert frame["Will sell (projected)"][2] == "" and frame["Status"][4] == "Not evaluated: no expiration date"
     assert not [c for c in frame.columns if "tier" in c]
     assert "5 lots with stock: **2 flagged**, 3 not projected" in texts(page)
 
@@ -341,5 +343,5 @@ def test_25_flags_are_one_list_each_with_a_reason_of_two_sentences_or_fewer(busy
     assert days == sorted(days)                                  # one list, soonest first
     for reason in frame["Reason"]:
         sentences = [s for s in re.split(r"(?<=[.!?])\s+", reason.strip()) if s]
-        assert len(sentences) <= 2 and len(reason) <= 110, reason
+        assert len(sentences) == 1 and len(reason) <= 70, reason
     assert not page.exception

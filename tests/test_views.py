@@ -54,7 +54,7 @@ def test_a_baseline_run_lists_the_flags_ranked_soonest_first_with_tiers(store):
     assert s1.days_to_expiration == observed(5, "days") and s1.days_to_expiration.tier == 1
     assert (s1.projected_low, s1.projected_high, s1.change) == (None, None, None)
     assert (s1.status, s1.status_by, s1.forecast_source) == ("open", None, "baseline")
-    assert s1.reason == "About 4.0 lb of the 12.0 lb on hand is projected to be left at expiry, at the baseline pace."
+    assert s1.reason == "Projected 4.0 lb of 12.0 lb unsold, over the 1.2 lb threshold."
     header = view.header
     assert (header.run_id, header.as_of, header.forecast_source) == (1, AS_OF, "baseline")
     assert "Baseline forecast" in header.forecast_label and "not used" in header.forecast_label
@@ -67,7 +67,7 @@ def test_a_model_run_shows_the_range_and_says_so_in_the_reason(store, monkeypatc
     # 12 lb over 5 days: demand 2.0 a day gives 2.0 unsold; the range runs from 90th to 10th pct.
     assert (s1.projected_unsold.value, s1.projected_low.value, s1.projected_high.value) == (
         pytest.approx(2.0), pytest.approx(0.0), pytest.approx(4.0))
-    assert s1.reason == "About 2.0 lb of the 12.0 lb on hand is projected to be left at expiry (range 0.0 to 4.0 lb)."
+    assert s1.reason == "Projected 2.0 lb of 12.0 lb unsold, over the 1.2 lb threshold."
     assert "Model forecast" in flag_list(store).header.forecast_label
 
 
@@ -76,18 +76,17 @@ def test_no_runs_gives_no_list(store):
 
 
 def test_every_reason_is_at_most_two_sentences_and_fits_a_line():
-    cases = [(12, "lb", 4.0, None, None), (185, "lb", 25.34, 0.0, 52.01), (1, "ct", 0.5, 0.0, 1.0),
-             (251, "ct", 39.015, 0.0, 120.4)]
+    cases = [(12, "lb", 4.0, 1.2), (185, "lb", 25.34, 18.5), (1, "ct", 0.5, 1),
+             (251, "ct", 39.015, 25.1)]
     for case in cases:
         text = reason_text(*case)
         sentences = [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
-        assert len(sentences) <= 2 and len(text) <= 110, text
+        assert len(sentences) == 1 and len(text) <= 70, text
 
 
 def test_counts_are_whole_numbers_and_weights_keep_one_decimal():
-    assert reason_text(251, "ct", 39.015, 0.0, 120.4) == (
-        "About 39 ct of the 251 ct on hand is projected to be left at expiry (range 0 to 120 ct).")
-    assert reason_text(24, "ct", 7.59, None, None).startswith("About 8 ct of the 24 ct on hand")
+    assert reason_text(251, "ct", 39.015, 25.1) == "Projected 39 ct of 251 ct unsold, over the 25 ct threshold."
+    assert reason_text(24, "ct", 7.59, 2.4).startswith("Projected 8 ct of 24 ct unsold")
     assert (num_text(7.6, "ct"), num_text(-0.3, "ct"), num_text(7.6, "lb")) == ("8", "0", "7.6")
     assert (num_text(2.5, "ct"), num_text(3.5, "ct"), num_text(-2.5, "ct")) == ("3", "4", "-3")
     assert (signed_text(2.4, "ct"), signed_text(-2.6, "ct"), signed_text(-0.2, "ct")) == (
@@ -105,7 +104,7 @@ def test_a_count_item_shows_whole_numbers_everywhere_on_its_row(store, monkeypat
     run_with(monkeypatch, store, {"ITM1": 1.9, "ITM2": 1.0})
     row = rows_by_lot(flag_list(store))["S1"]                           # 12 - 5 x 1.9 = 2.5
     assert row.estimated_stock.text == "12 ct" and row.projected_unsold.text == "3 ct"   # 2.5 rounds up
-    assert row.reason == "About 3 ct of the 12 ct on hand is projected to be left at expiry (range 1 to 4 ct)."
+    assert row.reason == "Projected 3 ct of 12 ct unsold, over the 1 ct threshold."
     assert views.describe_change(row.change) == "Better, -3 ct (was 6 ct)"
     assert row.projected_low.text == "1 ct"
     assert flag_basis(store, row.flag_id).lot.received_qty.text == "12 ct"
@@ -133,6 +132,55 @@ def test_a_change_inside_the_tolerance_counts_as_unchanged(store, monkeypatch):
     run_with(monkeypatch, store, {"ITM1": 2.0, "ITM2": 1.0})
     run_with(monkeypatch, store, {"ITM1": 2.0 - 0.005, "ITM2": 1.0})     # 12 - 5 x 1.995 = 2.025
     assert rows_by_lot(flag_list(store))["S1"].change.kind == "Unchanged"
+
+
+def test_a_count_changes_only_when_the_change_would_show_as_a_whole_unit(store, monkeypatch):
+    store.execute("UPDATE item SET selling_unit = 'ct' WHERE item_id = 'ITM1'")
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 1.9, "ITM2": 1.0})            # S1: 12 - 9.5 = 2.5 left
+    run_with(monkeypatch, store, {"ITM1": 1.84, "ITM2": 1.0})           # 2.8: up 0.3, which shows as 0
+    assert rows_by_lot(flag_list(store))["S1"].change.kind == "Unchanged"
+    assert overview_by_lot(overview(store))["S1"].change.kind == "Unchanged"
+    run_with(monkeypatch, store, {"ITM1": 1.7, "ITM2": 1.0})            # 3.5: up 0.7, which shows as 1
+    row = rows_by_lot(flag_list(store))["S1"]
+    assert (row.change.kind, views.describe_change(row.change)) == ("Worse", "Worse, +1 ct (was 3 ct)")
+
+
+def test_a_dismissed_count_shows_the_change_note_only_for_a_whole_unit_or_more(store, monkeypatch):
+    store.execute("UPDATE item SET selling_unit = 'ct' WHERE item_id = 'ITM1'")
+    store.commit()
+    run_with(monkeypatch, store, {"ITM1": 1.9, "ITM2": 1.0})            # 2.5 left, shown as 3 ct
+    flag_id = rows_by_lot(flag_list(store))["S1"].flag_id
+    review_flag(store, ACCESS, manager(store), flag_id, "dismissed", "Handled by hand.")
+    run_with(monkeypatch, store, {"ITM1": 1.84, "ITM2": 1.0})           # 2.8: 0.3 more
+    assert rows_by_lot(flag_list(store))["S1"].dismissal_note is None
+    run_with(monkeypatch, store, {"ITM1": 1.7, "ITM2": 1.0})            # 3.5: a whole unit more
+    assert rows_by_lot(flag_list(store))["S1"].dismissal_note == (
+        "Dismissed at 3 ct projected unsold; now 4 ct.")
+
+
+def test_the_without_events_line_appears_for_a_count_only_when_events_move_it_a_unit(store, monkeypatch):
+    store.execute("UPDATE item SET selling_unit = 'ct' WHERE item_id = 'ITM1'")
+    store.commit()
+    confirm_event_in_store(store, 58)                                    # lifts days 57 and 58 by 10%
+    run_with(monkeypatch, store, {"ITM1": 1.9, "ITM2": 1.0})            # 2.5 without, 2.12 with: 0.38
+    assert rows_by_lot(flag_list(store))["S1"].without_events_line is None
+    run_with(monkeypatch, store, {"ITM1": 1.9, "ITM2": 1.0}, lift=1.25)  # 2.5 without, 1.55 with
+    assert rows_by_lot(flag_list(store))["S1"].without_events_line == (
+        "Without confirmed events this lot would project 3 ct unsold; with them 2 ct.")
+
+
+def test_a_weight_changes_at_a_twentieth_of_a_pound(store, monkeypatch):
+    run_with(monkeypatch, store, {"ITM1": 1.6, "ITM2": 1.0})            # S1: 12 - 8 = 4.0 left
+    run_with(monkeypatch, store, {"ITM1": 1.592, "ITM2": 1.0})          # 4.04: up 0.04
+    assert rows_by_lot(flag_list(store))["S1"].change.kind == "Unchanged"
+    run_with(monkeypatch, store, {"ITM1": 1.578, "ITM2": 1.0})          # 4.11: up 0.07 from 4.04
+    assert rows_by_lot(flag_list(store))["S1"].change.kind == "Worse"
+
+
+def test_the_tolerance_depends_on_the_unit():
+    assert views.tolerance_for("lb") == 0.05 and views.tolerance_for("ct") == 0.5
+    assert views.tolerance_for("each") == 0.5 and views.tolerance_for("kg") == 0.05
 
 
 def test_comparison_run_finds_the_previous_run_or_the_one_nearest_a_week_earlier(store):
@@ -375,11 +423,11 @@ def test_the_overview_lists_every_lot_soonest_first_with_why_some_have_no_projec
     assert (s1.status, s1.low, s1.high) == ("Flagged (priority 2)", None, None)
     assert t1.flag_id is not None and rows["S1B"].flag_id is None
     far = rows["S1B"]
-    assert far.status == "Not yet evaluated: expires after the forecast window"
+    assert far.status == "Not evaluated: beyond forecast window"
     assert (far.unsold, far.will_sell, far.low) == (None, None, None)
     assert is_shown(far.estimated_stock, 20.0) and far.days_to_expiration.text == "64 days"
     for undated in ("BASE", "BASE2"):
-        assert rows[undated].status == "No expiration date: not evaluated"
+        assert rows[undated].status == "Not evaluated: no expiration date"
         assert rows[undated].expiration_date is None and rows[undated].days_to_expiration is None
 
 
@@ -471,8 +519,8 @@ def test_the_other_reasons_for_no_projection_read_plainly(store):
                   "WHERE line_id = 'T1'")
     store.commit()
     rows = overview_by_lot(overview(store))
-    assert rows["S1"].status == "Not flagged: recent sales data is missing"
-    assert rows["T1"].status == "Not enough sales history to project"
+    assert rows["S1"].status == "Not flagged: sales data missing"
+    assert rows["T1"].status == "Not evaluated: too little sales history"
     assert rows["T1"].unsold is None and rows["T1"].will_sell is None
 
 
