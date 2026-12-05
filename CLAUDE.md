@@ -38,10 +38,10 @@ If code and the design report disagree, do not silently pick one. Flag it, and r
 ## Build order (report Section 8.1)
 
 1. Synthetic data generator with documented injected effects (weekday, holiday, events, several lots per item, discards).
-1. Data store, ingestion, exception queue (C1, C2).
-1. Baseline forecast and lot risk engine (C5).
-1. ML forecast and backtest (C4).
-1. Context signals, event interpreter, confirmation gate (C3).
+2. Data store, ingestion, exception queue (C1, C2).
+3. Baseline forecast and lot risk engine (C5).
+4. ML forecast and backtest (C4).
+5. Context signals, event interpreter, confirmation gate (C3).
 6. Dashboard review and action log (C7, C8).
 7. Weekly calibration and pattern detection (C6).
 8. Failure handling and performance.
