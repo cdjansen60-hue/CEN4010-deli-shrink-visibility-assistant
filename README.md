@@ -10,7 +10,7 @@ This repository is a prototype decision-support tool for a grocery deli, built f
 
 ## How it works
 
-The design is a daily batch pipeline of eight components, built on the Data Intelligence pattern from the course. Files come in, are checked, and are stored; a forecast and a risk engine turn them into flags; and a dashboard lets the manager read, question, and act on those flags. Every component passes its records through the database rather than calling the others directly, so any number on the screen can be traced back to the stored record that produced it.
+A daily batch pipeline of eight components, on the course's Data Intelligence pattern. Components exchange records through the database, so every number on the screen traces back to a stored record.
 
 ```mermaid
 flowchart TD
@@ -26,63 +26,49 @@ flowchart TD
     C6["C6 Weekly calibration and patterns"] --- C2
 ```
 
-Three decisions shape most of what the system does. First, stock is tracked per lot (one delivery line is one lot) because a single item usually holds several expiration dates at once, and sales are assumed to come from the oldest lot first. Second, a trained forecast always runs beside a plain same-weekday average, and the average is used whenever the trained model does not beat it on a backtest, so the more complicated component has to earn its place. Third, the only part that uses a language model is reading a manager's free-text note, and what it returns is a proposal: it has no effect on any forecast until the manager confirms it, so a model's reading of a note never changes a number unreviewed. When no API key is set, a rule-based stand-in reads the notes instead, and the dashboard labels it "Mock interpreter" wherever it appears.
+- **Stock is tracked per lot**, since one item holds several expiration dates; sales are assumed to come from the oldest lot first.
+- **A trained forecast runs beside a plain same-weekday average**, and the average is used whenever the model does not beat it on a backtest.
+- **The language model only proposes events** from a manager's notes; nothing reaches a forecast until the manager confirms it. Without an API key, a rule-based stand-in reads notes and the page labels it "Mock interpreter".
+- **Projected numbers are labeled** as estimates ("projected", "est."; tier 2 in the report), apart from recorded facts (tier 1).
 
-Everything the system projects is labeled as an estimate and kept visibly apart from what was recorded. In the Solution Design Report these are tier 2 (projected) and tier 1 (recorded), and the dashboard marks projected columns with "projected" or "est." and explains the terms once above each table.
-
-## What is implemented
-
-All eight steps of the build order in the report are implemented and tested: the synthetic data generator, ingestion and the exception queue, the baseline forecast and the lot risk engine, the trained forecast and its backtest, the event interpreter with its confirmation gate, the review dashboard with accounts, roles, and an audit log, the weekly calibration and recurring-pattern report on its Reports tab, and the daily pipeline command with its run log, the banner that marks results as stale after a failed run, and a timing of a 500-item run. The Solution Design Report separates what was planned from what was built, and `docs/report-changes.md` lists each place where building it changed the plan.
-
-## Prerequisites
-
-Python 3.13 is what the project was written and tested on, and the packages in `requirements.txt` are pinned to versions that work with it. Nothing else needs to be installed, and no API key is required: without one, the event interpreter runs in its mock mode. If a computer has several Python versions, as mine does, it matters that the same one runs `pip` and `streamlit`, which is why the commands below call `python -m` explicitly from a virtual environment.
+All eight build steps in the report are implemented and tested. The report separates what was planned from what was built, and `docs/report-changes.md` lists each change building it required.
 
 ## Setup
 
-From the repository root, create a virtual environment and install the packages. On Windows (PowerShell):
+Requires Python 3.13; package versions are pinned in `requirements.txt`. No API key is needed. From the repository root on Windows (PowerShell):
 
 ```
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-On macOS or Linux:
-
-```
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-```
-
-The remaining commands in this file use the Windows form of the path, `.venv\Scripts\python.exe`. On macOS or Linux, use `.venv/bin/python` in its place.
+On macOS or Linux, use `python3 -m venv .venv` and `.venv/bin/python` in place of `.venv\Scripts\python.exe` throughout. Calling `python -m` from the virtual environment avoids mixing up Python versions on machines that have several.
 
 ## Quick demo
-
-The fastest way to see the prototype is the demo setup, which does in one step what the manual commands further down do separately. It generates synthetic data, loads it, reads the notes with the mock interpreter, runs the forecast and risk engine once for each day of the last four weeks (so the Reports tab has completed weeks to calibrate and there is a previous run to compare against), and creates two accounts. It holds back the last day of files (sales, deliveries, discards and notes dated 2026-11-15 or later) in `data/generated/demo/next_day`, so the demo opens on data as of 2026-11-15 and the first step below is a real daily run. It takes about two minutes, almost all of it in those daily runs; `--history-weeks 0` builds in about 25 seconds with an empty Reports tab, and `--launch` starts the dashboard when it finishes.
 
 ```
 .venv\Scripts\python.exe -m scripts.demo_setup --launch
 ```
 
-Then sign in at http://localhost:8501 with `demo-manager` and `demo-password`, a manager who can do everything, or `demo-staff` and `demo-password`, who can read but not change anything. These accounts exist only in the demo database (`data/demo.db`), which the command rebuilds each time. It will not replace a database whose name does not contain "demo" unless `--force` is given, so it cannot overwrite real work by accident.
+This generates synthetic data, loads it, runs the engine once for each day of the last four weeks, creates two accounts, and starts the dashboard. It takes about two minutes (`--history-weeks 0` takes about 25 seconds, with an empty Reports tab). It holds back the last day of files in `data/generated/demo/next_day`, so the demo opens on data as of 2026-11-15. Sign in at http://localhost:8501 as `demo-manager` / `demo-password` (can do everything) or `demo-staff` / `demo-password` (read-only). The accounts exist only in `data/demo.db`, which is rebuilt each time.
 
-**First, a successful daily run.** In use, one daily command does the day's work: it loads the day's files, reads any new notes, forecasts and runs the risk engine, and updates the weekly calibration, logging each stage with its status and time. In a deployment it would be scheduled once a day after the files arrive (Windows Task Scheduler or cron); the prototype does not install a scheduler. The dashboard never runs this command itself; it reads the same database the command writes to. With the dashboard open, run it in a second terminal in the repository folder, on the held-back day:
+**A successful daily run.** In use, one daily command loads the day's files, reads new notes, forecasts, runs the risk engine and updates the weekly calibration, logging each stage. It would be scheduled once a day (Task Scheduler or cron); the dashboard only reads its results. In a second terminal, load the held-back day:
 
 ```
 .venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo/next_day
 ```
 
-It prints each stage: the files load, the day's note is read, the forecast and risk engine run, and the week that just ended is calibrated, ending in "Pipeline run …: ok". Then make the dashboard reload: click on an empty part of the page and press **R**, or choose Rerun from the ⋮ menu at the top right. It does not update on its own, and switching tabs does not reload it. The large date then moves from Sun 2026-11-15 to Mon 2026-11-16, the Change column compares the two days, and a note about a playoff game is now waiting on Notes and events.
+Then reload the dashboard by pressing **R** on the page (switching tabs does not reload it). The date moves to Mon 2026-11-16, the Change column compares the two days, and a playoff-game note waits on Notes and events.
 
-A short path through the dashboard then shows most of what it does:
+**A short tour:**
 
-- **Overview** lists every lot with stock, soonest expiration first: on hand, projected to sell, projected left over at expiry (with a likely range), the change since the previous run, and whether it is flagged. An unflagged lot names its own threshold (the larger of one selling unit or 10% of what it received).
-- **Flags** shows only the lots at risk, ranked, each with a one-line reason. Opening one shows its basis: the lot, the day-by-day forecast, the events and holidays used, and the stock-allocation assumption. As the manager, mark it reviewed, dismiss it with a reason, or record an action taken outside the system; nothing here places an order.
-- **Notes and events** opens on a calendar (green dot: confirmed event, yellow: waiting for a decision, star: holiday). Click a day to see it or to write a note for it without typing the date. Confirm the waiting playoff-game note, then press Refresh forecasts at the top: two flags clear, naming "Home game +27%" (the model's estimate of that event's lift) as the reason.
-- **Reports** compares, each week and item, the projected leftovers of the lots that expired with what was actually discarded, and lists items over their weekly discard threshold three weeks running. It is item level only, because a discard scan records no lot.
-- **Action log** shows the reviews and actions recorded; signing in as `demo-staff` shows the same screens with no controls.
+- **Overview** lists every lot with stock: on hand, projected to sell, projected left over at expiry (with a range), the change since the previous run, and whether it is flagged.
+- **Flags** shows the lots at risk, ranked, with a reason. Opening one shows its basis: the lot, the forecast, the events used, and the stock-allocation assumption. The manager can mark it reviewed, dismiss it with a reason, or record an action taken elsewhere; nothing places an order.
+- **Notes and events** opens on a calendar (green: confirmed event, yellow: waiting, star: holiday). Click a day to see it or write a note for it. Confirm the playoff-game note, then press Refresh forecasts: two flags clear, naming "Home game +27%" as the reason.
+- **Reports** compares each week's projected leftovers with what was actually discarded, per item, and lists items over their discard threshold three weeks running.
+- **Action log** shows what was recorded; `demo-staff` sees the same screens with no controls.
 
-**Seeing a failed daily run.** A missing or rejected sales file, or a day with no new sales, stops the run, since the data date cannot move forward; a failed forecast writes nothing, so the last good results stay. To see what the manager sees when a day goes wrong, run the daily command against the demo database again in the second terminal. Each of these is safe to run on the demo:
+**A failed daily run.** A missing sales file, or a day with no new sales, stops the run and keeps the last good results. Try any of these, then press **R**:
 
 ```
 .venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo --simulate-failure ingest
@@ -90,15 +76,11 @@ A short path through the dashboard then shows most of what it does:
 .venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/incoming
 ```
 
-- The first forces the ingest stage to fail, as a test aid that changes no data.
-- The second loads the demo's history files again, which are already in the database, so the run stops with "no new sales data", as it would on a day the files never arrive. Running the `next_day` command a second time does the same.
-- The third points at a folder that does not exist, so the sales file is missing, a real failure rather than a simulated one.
-
-Each command prints its stages and the result. Then reload the dashboard the same way, by pressing **R** or choosing Rerun from the ⋮ menu (switching tabs is not enough): a red banner above the tabs says the results are not current, which stage failed and why, and how old the results shown are, and the large date reads "Last good data". As the manager, press Refresh forecasts to clear it, since a successful run makes the page current again. Note the `--db data/demo.db`: without it the command uses `data/deli.db`, a different database from the one the demo dashboard shows.
+These are a simulated failure (a test aid that changes no data), files already loaded ("no new sales data"), and a missing folder. A red banner then says the results are not current, which stage failed and why, and how old the results are, and the date reads "Last good data". Refresh forecasts clears it. Keep `--db data/demo.db`, or the command writes to a different database.
 
 ## Running it step by step
 
-The demo setup is a convenience, and the same result can be reached with the individual commands, which also show where each component starts and ends:
+The same result without the demo setup:
 
 ```
 .venv\Scripts\python.exe -m src.generate_data --items 40 --weeks 26 --seed 42 --out data/generated
@@ -109,13 +91,13 @@ The demo setup is a convenience, and the same result can be reached with the ind
 .venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-The `--confirm-synthetic` flag confirms every event proposed from the generated notes as "synthetic backfill", which exists only so that generated history gives the model past events to learn from; on a live deployment every event goes through a manager. The `add-user` command asks for a password of at least eight characters. The dashboard reads the database named by the `DELI_DB` environment variable and falls back to `data/deli.db`. If the schema has changed since a database was made, delete the file and load again, since the schema does not migrate.
+`--confirm-synthetic` confirms the generated events so the model has history to learn from; live events always go through a manager. The dashboard reads the database in `DELI_DB` (default `data/deli.db`). The schema does not migrate, so delete an old database after a schema change.
 
 ## Configuration
 
-Settings live in three small YAML files, each explained line by line in its own comments, so that thresholds and windows can be tuned without touching code. `data/pipeline_config.yaml` holds the pipeline's starting values from the report: the baseline window, the 14-day forecast horizon, the flag threshold, how many missing sales days suppress a flag, the model's training and backtest windows, the event date window, and the language model used to read notes (`interpreter_model`). `data/generator_config.yaml` holds the synthetic-data parameters, such as the weekday pattern, shelf lives, and delivery sizes. `data/access_config.yaml` names the one store and department the dashboard serves, and an account assigned to any other is refused.
+Thresholds and windows are in three commented YAML files: `data/pipeline_config.yaml` (forecast, flag threshold, calibration, and the model that reads notes), `data/generator_config.yaml` (the synthetic data), and `data/access_config.yaml` (the store and department the dashboard serves).
 
-To read notes with a real language model instead of the mock, copy `.env.example` to `.env` and put an Anthropic API key in `ANTHROPIC_API_KEY`. The file is ignored by git. Only the text of a note and the current date are ever sent. This path has been run once against the live service (see Testing); `python -m scripts.eval_interpreter --data <folder> --real` repeats that check, at a small cost.
+To read notes with a real language model, copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY`. The file is ignored by git, and only a note's text and the date are sent.
 
 ## Testing
 
@@ -123,59 +105,52 @@ To read notes with a real language model instead of the mock, copy `.env.example
 .venv\Scripts\python.exe -m pytest
 ```
 
-The suite takes a few minutes, mostly in the tests that train the forecast model on generated data. No test can reach the Anthropic API: a shared fixture removes the key and makes building a real client fail, so the event interpreter is always exercised through the mock or a fake client. Each evidence item in the report (E1 to E14) has a stated pass condition, and the tests below are what show it, with the three that are not met yet marked.
+The suite takes several minutes. No test can reach the API: tests remove the key, never read `.env`, and cannot build a real client. Each evidence item in the report has its tests:
 
 | Evidence | What it checks | Where |
 |---|---|---|
-| E1, E2 | A two-line delivery becomes two lots; missing sales days become gaps and exceptions, never zeros | `tests/test_ingest.py` |
-| E3 | Flags and ranking for the hand-calculated scenarios S1 and S2, and on generated data | `tests/test_risk.py`, `tests/test_risk_end_to_end.py` |
-| E4 | The model's error is reported beside the baseline's, and the baseline is used when the model loses | `tests/test_backtest.py` and related |
-| E5, E6 | An unconfirmed event changes nothing; interpreter scoring (the mock in the tests; the real model once, 100% on 36 generated notes, see Limitations) | `tests/test_events_e5.py`, `tests/test_eval_interpreter.py` |
-| E7 | Review, dismissal, and action are logged and nothing is executed | `tests/test_review.py` |
-| E10 | Unauthenticated and unassigned users are denied; no employee ID appears in any output | `tests/test_access.py`, `tests/test_dashboard_privacy.py` |
-| E12, E13, E14 | 25 flags in one list; each flag traces to its lot, forecast, context, and allocation; every projected number carries its label | `tests/test_app.py`, `tests/test_views.py` |
-| E8 | The weekly report shows projected against discarded per item, and a three-week pattern with its scans, with no lot-level claim | `tests/test_calibration.py`, `tests/test_demo_setup.py` |
-| E9 | A forced stage failure shows the stale banner with the age of the last good run | `tests/test_pipeline.py` |
-| E11 | A daily run over 500 items finishes within 30 minutes | `scripts/time_pipeline.py` (57 seconds; not part of the test suite) |
+| E1, E2 | Two-line delivery is two lots; missing sales days are gaps, never zeros | `tests/test_ingest.py` |
+| E3 | Flags and ranking for the hand-calculated scenarios S1 and S2 | `tests/test_risk.py` |
+| E4 | Model error beside the baseline's; baseline used when the model loses | `tests/test_backtest.py` |
+| E5 | An unconfirmed event changes nothing | `tests/test_events_e5.py` |
+| E6 | Interpreter scoring (mock in tests; real model once, 100% on 36 notes) | `tests/test_eval_interpreter.py` |
+| E7 | Review, dismissal and action are logged; nothing is executed | `tests/test_review.py` |
+| E8 | Weekly projected against discarded, and a three-week pattern | `tests/test_calibration.py` |
+| E9 | A forced failure shows the stale banner | `tests/test_pipeline.py` |
+| E10 | Unauthorized users denied; no employee ID in any output | `tests/test_access.py`, `tests/test_dashboard_privacy.py` |
+| E11 | 500 items in 30 minutes (measured: 57 seconds) | `scripts/time_pipeline.py` |
+| E12–E14 | 25 flags in one list; each flag traceable; every estimate labeled | `tests/test_app.py`, `tests/test_views.py` |
 
-Three scripts report on the forecast and the interpreter and are not part of the test suite: `python -m scripts.check_effects --data data/generated` prints how well the generated weekday, holiday, and event effects are recovered, `python -m scripts.check_event_benefit` shows how much confirmed events improve the forecast and how early they must be known, and `python -m scripts.eval_interpreter --data data/generated` scores an interpreter on the generated notes (add `--real` to use the API, which costs a small amount and is never run by the tests). A fourth, `.venv\Scripts\python.exe -m scripts.time_pipeline --items 500`, times one daily run over 500 generated items (E11): 57 seconds on my laptop, against the report's limit of 30 minutes.
+Outside the suite: `scripts.check_effects` and `scripts.check_event_benefit` report on the forecast, `scripts.eval_interpreter --data <folder> [--real]` scores an interpreter (`--real` uses the API, at a small cost), and `scripts.time_pipeline --items 500` times a daily run.
 
 ## Sample data and privacy
 
-The generator writes four feeds (`items.csv`, `receiving.csv`, `sales.csv`, `discards.csv`) plus `notes.csv`, and a `truth/` folder that records what was injected so that tests can check the answers. The pipeline never reads `truth/`. The discard feed carries an employee ID, as real scan logs do, and ingestion drops it before anything is stored, so it appears in no table, view, or log; a test checks this against generated data. The format of each file and the injected effects are documented in `docs/synthetic-data-spec.md`. Please do not add real store data, credentials, or a `.env` file to the repository.
+The generator writes `items.csv`, `receiving.csv`, `sales.csv`, `discards.csv` and `notes.csv`, plus a `truth/` folder of the injected effects that only tests read. The discard feed carries an employee ID, as real scan logs do; ingestion drops it, and a test checks it appears nowhere. Formats are in `docs/synthetic-data-spec.md`. Do not commit real store data, credentials or `.env`.
 
 ## Known limitations
 
-These are the limits I know about, and I would rather state them than leave a reader to find them.
-
-- **The forecast learns an effect only from enough examples.** Roughly 20 item-days in the history must have seen a holiday or event for the model to learn it, so a holiday it has never seen (Thanksgiving, in a 26-week dataset) is forecast like an ordinary day, and the dashboard says "no effect learned" instead of showing zero.
-- **Events help only once they are confirmed.** A note is usually written a day or two before an event, so a forecast made earlier, or an order already placed, does not include it. In the prototype's tests, confirmed events changed nothing for forecasts made on a Monday for the following two weeks, and reduced error by about 9% once each was known the day before.
-- **Interpreter accuracy is measured only on notes I generated.** The mock follows the generator's wording, so its perfect score shows that the pipeline works and says nothing about how well a language model reads a real manager's notes. On 2026-12-05 the real interpreter (`claude-opus-5-5`) read all 36 generated notes: 100% schema-valid on the first attempt, 100% event-type accuracy (21 real events and 15 non-events or ambiguous notes), and every event's day inside its dates. Those notes come from a handful of templates, so this shows the request and the answers work; it does not show how well the model reads a real manager's messier notes.
-- **Per-lot stock is an estimate.** Sales are recorded per item, not per lot, so the allocation assumes the oldest lot sells first, which depends on how the deli actually rotates. A lost sales row or delivery leaves the estimate wrong for that item afterwards.
-- **The projected range is approximate.** Each day's 10th and 90th percentile is used on its own, so the range on a flag is not an exact 80% interval for the lot's total.
-- **Records cannot be corrected in the prototype.** A lot with no expiration date stays in the exception queue until the data is fixed at the source, and a manager can only mark the exception resolved, with a note.
-- **Sign-in is basic.** Accounts are made at the command line, passwords are stored as salted hashes, and there is no lockout, password reset, or single sign-on. The dashboard serves one store and department.
-- **Scope.** There is no ordering, point-of-sale, or pricing integration, no weather feed (severe weather enters as a manager-confirmed event), and no real-time processing.
+- **The model learns an effect only from enough examples** (about 20 item-days); an unseen holiday is forecast as an ordinary day.
+- **Events help only once confirmed.** A forecast or order made earlier does not include them.
+- **Interpreter accuracy is measured on generated notes only.** The real model scored 100% on 36 templated notes; real managers' notes will be messier.
+- **Per-lot stock is an estimate**, assuming the oldest lot sells first.
+- **The flag's range is approximate**, not an exact 80% interval.
+- **Records cannot be corrected**; an exception can only be marked resolved.
+- **Sign-in is basic**: no lockout, password reset or single sign-on, and one store and department.
+- **Scope:** no ordering, point-of-sale or pricing integration, no weather feed, no real-time processing.
 
 ## AI assistance
 
-Most of the code in this repository was drafted with Claude Code and then run, tested, and reviewed before it was kept, and I made the design decisions along the way. Each material use is recorded in `docs/AI_ASSISTANCE.md`, including what was proposed, what I decided, what was rejected or revised, and the validation that was actually run. Within the product itself, the one language-model component only proposes events from a manager's notes, and nothing it says reaches a forecast until the manager confirms it.
+Most of the code was drafted with Claude Code, then run, tested and reviewed before it was kept; I made the design decisions. `docs/AI_ASSISTANCE.md` records each use: what was proposed, what I decided, and the validation actually run.
 
 ## Repository layout
 
 ```
-app.py              the Streamlit dashboard (a thin page; the rules live in src/)
-src/                ingestion, stock estimate, forecasts, risk engine, interpreter, access, review, views
-scripts/            demo setup, and the evaluation scripts described above
-tests/              the test suite
-data/               the three config files; generated data and databases are ignored by git
-docs/               the Solution Design Report, design drafts for each step, the AI log, report changes
+app.py      the Streamlit dashboard (the rules live in src/)
+src/        ingestion, stock, forecasts, risk engine, interpreter, pipeline, access, review, views
+scripts/    demo setup, timing and evaluation scripts
+tests/      the test suite
+data/       the three config files (generated data and databases are ignored by git)
+docs/       the Solution Design Report, a design draft per build step, the AI log, report changes
 ```
 
-## Documentation
-
-`docs/CEN4010 - Assignment 2 - Solution Design Report Draft.md` is the reading copy of the report, with the requirements, architecture, and evidence items used above. The design draft for each build step (`docs/step2-...` to `docs/step6-...`) records the options considered and the decisions made. `docs/AI_ASSISTANCE.md` is the AI log, and `docs/report-changes.md` tracks each change the report needed as the prototype was built.
-
-## License and contributing
-
-The project is released under the MIT License (see `LICENSE`). `CONTRIBUTING.md` explains how to run the tests and what changes are in scope; in short, the system flags lots at risk and leaves every decision to the manager, so changes that order, mark down, rotate, or discard stock are out of scope.
+Released under the MIT License (`LICENSE`). `CONTRIBUTING.md` covers tests and scope: changes that order, mark down, rotate or discard stock are out of scope.
