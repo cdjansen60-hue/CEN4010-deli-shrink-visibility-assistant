@@ -321,6 +321,8 @@ def test_the_basis_resolves_to_the_lot_the_forecast_the_context_and_the_allocati
     assert is_shown(basis.lot.received_qty, 12.0, tier=1)
     assert (basis.lot.receipt_date, basis.lot.expiration_date, basis.lot.source_file) == (
         day(56), day(61), "x")
+    store.execute("UPDATE source_file SET path = ? WHERE id = 1", ("C:/Users/someone/deli/data/receiving.csv",))
+    assert flag_basis(store, flag_id).lot.source_file == "receiving.csv"     # no folder, no user name
     assert basis.lot.received_qty.tier == 1
     # 2. the forecast with its interval, up to the day before the lot expires
     assert [d.day for d in basis.forecast.days] == [day(n) for n in range(56, 61)]

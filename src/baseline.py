@@ -49,9 +49,11 @@ def longest_run(days):
 
 
 def baseline_item(item_id, sales, no_stock_days, gap_days, as_of, config):
-    """sales: {date: quantity}. no_stock_days and gap_days: sets of dates."""
+    """sales: {date: quantity}. no_stock_days and gap_days: sets of dates. Only sales before the
+    as-of date count; a run for a past date has later sales loaded, which it must not see."""
+    sales = {day: qty for day, qty in sales.items() if day < as_of}
     if not sales:
-        return Baseline(item_id, "insufficient_history", "no sales history")
+        return Baseline(item_id, "insufficient_history", f"no sales history before {as_of}")
     first_day = min(sales)
     history_days = (as_of - first_day).days
     if history_days < config.min_history_weeks * 7:

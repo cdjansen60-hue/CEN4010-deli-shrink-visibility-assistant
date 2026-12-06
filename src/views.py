@@ -14,6 +14,7 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 import json
+from pathlib import Path
 from dataclasses import dataclass, field
 
 from src.effects import EVENT_LABELS
@@ -700,7 +701,7 @@ def flag_basis(connection, flag_id, compare=COMPARE_PREVIOUS):
     item_id, description, unit, received, receipt, expiration, path = lot_row
     expiration_date = _date(expiration)
     lot = LotRecord(line_id, item_id, description, observed(received, unit), _date(receipt),
-                    expiration_date, path)
+                    expiration_date, Path(path).name)      # the file, not the folder it was in
 
     run_row = _row(connection, "SELECT forecast_source, forecast_reason, model_version "
                                "FROM run WHERE id = ?", (run_id,))

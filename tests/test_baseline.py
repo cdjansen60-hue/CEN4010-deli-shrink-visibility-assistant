@@ -163,3 +163,28 @@ def test_baseline_all_uses_the_stock_replay_and_the_gap_table(tmp_path):
     result = baseline_all(connection, replay_all(connection, as_of), as_of, CONFIG)["ITM1"]
     assert result.status == "ok" and result.can_flag
     assert result.labels == ["1 missing sales day(s) skipped in the last 4 weeks"]
+
+
+def test_sales_after_the_as_of_date_do_not_count_as_history():
+    # A run for a past date has later sales loaded. An item whose first sale is after the as-of
+    # date has no history at that date, and the reason must not read as a negative day count.
+    later = {START + dt.timedelta(days=n): 5.0 for n in range(40, 80)}
+    result = baseline_item("ITM1", later, set(), set(), START + dt.timedelta(days=31), CONFIG)
+    assert result.status == "insufficient_history"
+    assert result.reason == f"no sales history before {START + dt.timedelta(days=31)}"
+
+
+def test_later_sales_do_not_change_a_baseline_with_enough_history():
+    history = {START + dt.timedelta(days=n): 2.0 for n in range(0, 40)}
+    as_of = START + dt.timedelta(days=35)
+    with_later = {**history, **{START + dt.timedelta(days=n): 99.0 for n in range(35, 60)}}
+    plain = baseline_item("ITM1", {d: q for d, q in history.items() if d < as_of}, set(), set(), as_of, CONFIG)
+    assert baseline_item("ITM1", with_later, set(), set(), as_of, CONFIG) == plain
+
+
+def test_a_first_sale_on_the_as_of_date_itself_is_not_history_yet():
+    as_of = START + dt.timedelta(days=31)
+    from_today = {as_of + dt.timedelta(days=n): 5.0 for n in range(0, 20)}
+    assert baseline_item("ITM1", from_today, set(), set(), as_of, CONFIG).reason == (
+        f"no sales history before {as_of}")
+
