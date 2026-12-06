@@ -6,11 +6,7 @@ Repository: https://github.com/cdjansen60-hue/CEN4010-deli-shrink-visibility-ass
 
 ## Introduction
 
-A grocery deli sells almost nothing with a long shelf life, yet its physical inventory count happens only once a quarter. Spoiled and expired product is scanned into a discard log every day, but nobody analyzes that log, and nothing projects which lots will spoil next. As a result, the deli manager, who also places the next order, decides on a picture of shrink that can be up to three months old, and often without knowing about an event that is about to change demand. I came to this problem through my own grocery-store work and through a family member who works in a deli now, and the full account is in the Solution Design Report in `docs/`.
-
-This prototype is a decision-support tool, not an automated one. From data the deli already produces (receiving by lot, daily sales, and the discard log) plus holidays and events the manager confirms, it forecasts demand for each item, projects how much of each lot will be left on its expiration date, and flags the lots most likely to expire unsold, ranked by how soon they expire. The manager reviews every flag and keeps every ordering and rotation decision. The system never orders, rotates, discards, or marks anything down, and it never suggests a markdown.
-
-All data in this repository is synthetic. A generator produces a deli's receiving, sales, discard, and note files with known effects built in (weekday patterns, holidays, events), which is what makes it possible to check that the forecast actually recovers them. Real store data was not authorized for this project and is not used anywhere.
+This repository is a prototype decision-support tool for a grocery deli, built for CEN 4010. From the deli's receiving, sales and discard records, plus holidays and events the manager confirms, it forecasts demand for each item and flags the lots most likely to expire unsold, ranked by how soon they expire. The manager reviews every flag and makes every ordering and rotation decision; the system never orders, rotates, discards or marks anything down. All data here is synthetic, produced by a generator in the repository. The problem, requirements and design are in the Solution Design Report in `docs/`.
 
 ## How it works
 
