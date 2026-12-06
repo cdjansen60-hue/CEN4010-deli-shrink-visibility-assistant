@@ -70,7 +70,7 @@ The fastest way to see the prototype is the demo setup, which does in one step w
 
 Then sign in at http://localhost:8501 with `demo-manager` and `demo-password`, a manager who can do everything, or `demo-staff` and `demo-password`, who can read but not change anything. These accounts exist only in the demo database (`data/demo.db`), which the command rebuilds each time. It will not replace a database whose name does not contain "demo" unless `--force` is given, so it cannot overwrite real work by accident.
 
-**First, a successful daily run.** The dashboard never runs the daily command itself; it reads the same database the command writes to. With the dashboard open, run the daily command in a second terminal in the repository folder, on the held-back day:
+**First, a successful daily run.** In use, one daily command does the day's work: it loads the day's files, reads any new notes, forecasts and runs the risk engine, and updates the weekly calibration, logging each stage with its status and time. In a deployment it would be scheduled once a day after the files arrive (Windows Task Scheduler or cron); the prototype does not install a scheduler. The dashboard never runs this command itself; it reads the same database the command writes to. With the dashboard open, run it in a second terminal in the repository folder, on the held-back day:
 
 ```
 .venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo/next_day
@@ -86,7 +86,7 @@ A short path through the dashboard then shows most of what it does:
 - **Reports** compares, for each completed week and item, what the system projected would be left of the lots that expired that week (as shown three days before each expired) with what was actually scanned as discarded, and lists items that discarded more than their weekly threshold three weeks running, with the scans behind each. The comparison is at item level only, because a discard scan records no lot.
 - **Action log** shows the review and action just recorded, and signing in as `demo-staff` shows the same screens with no controls.
 
-**Seeing a failed daily run.** To see what the manager sees when a day goes wrong, run the daily command against the demo database again in the second terminal. Each of these is safe to run on the demo:
+**Seeing a failed daily run.** A missing or rejected sales file, or a day with no new sales, stops the run, since the data date cannot move forward; a failed forecast writes nothing, so the last good results stay. To see what the manager sees when a day goes wrong, run the daily command against the demo database again in the second terminal. Each of these is safe to run on the demo:
 
 ```
 .venv\Scripts\python.exe -m src.pipeline --db data/demo.db --feeds data/generated/demo --simulate-failure ingest
@@ -115,18 +115,6 @@ The demo setup is a convenience, and the same result can be reached with the ind
 
 The `--confirm-synthetic` flag confirms every event proposed from the generated notes as "synthetic backfill", which exists only so that generated history gives the model past events to learn from; on a live deployment every event goes through a manager. The `add-user` command asks for a password of at least eight characters. The dashboard reads the database named by the `DELI_DB` environment variable and falls back to `data/deli.db`. If the schema has changed since a database was made, delete the file and load again, since the schema does not migrate.
 
-## The daily command
-
-In use, one command runs the whole day: it loads the day's files, reads any new notes, forecasts and runs the risk engine, and updates the weekly calibration, logging each stage with its status and time. In a real deployment the deli's files would be copied into a folder every day, `data/incoming` in the example below; that folder is not part of the repository, so for a try on generated data use the demo commands above instead.
-
-```
-.venv\Scripts\python.exe -m src.pipeline --feeds data/incoming --db data/deli.db
-```
-
-A missing or rejected sales file, or a day with no new sales, stops the run, since the data date cannot move forward. A failed forecast writes nothing, so the last good results stay. A failed note interpretation does not stop the forecast, and a failed weekly calibration leaves the day's flags current. Whenever the latest run failed or found no new data, the dashboard shows a red banner above the tabs naming the stage, the reason, and the run whose results are shown with how old they are, and the large date changes to "Last good data". The next successful run, or a manager's Refresh, removes it ("Seeing a failed daily run" in the demo section shows this step by step). The prototype does not install a scheduler: run the command once a day after the files arrive, with Windows Task Scheduler (a daily task running the command above from the repository folder) or with cron elsewhere.
-
-A daily run over 500 generated items took 57 seconds on my laptop (3 seconds to load the files, 53 to forecast and run the risk engine including the weekly backtest), against the report's limit of 30 minutes. To measure it yourself: `.venv\Scripts\python.exe -m scripts.time_pipeline --items 500`.
-
 ## Configuration
 
 Settings live in three small YAML files, each explained line by line in its own comments, so that thresholds and windows can be tuned without touching code. `data/pipeline_config.yaml` holds the pipeline's starting values from the report: the baseline window, the 14-day forecast horizon, the flag threshold, how many missing sales days suppress a flag, the model's training and backtest windows, the event date window, and the language model used to read notes (`interpreter_model`). `data/generator_config.yaml` holds the synthetic-data parameters, such as the weekday pattern, shelf lives, and delivery sizes. `data/access_config.yaml` names the one store and department the dashboard serves, and an account assigned to any other is refused.
@@ -154,7 +142,7 @@ The suite takes a few minutes, mostly in the tests that train the forecast model
 | E9 | A forced stage failure shows the stale banner with the age of the last good run | `tests/test_pipeline.py` |
 | E11 | A daily run over 500 items finishes within 30 minutes | `scripts/time_pipeline.py` (57 seconds; not part of the test suite) |
 
-Three scripts report on the forecast and the interpreter and are not part of the test suite: `python -m scripts.check_effects --data data/generated` prints how well the generated weekday, holiday, and event effects are recovered, `python -m scripts.check_event_benefit` shows how much confirmed events improve the forecast and how early they must be known, and `python -m scripts.eval_interpreter --data data/generated` scores an interpreter on the generated notes (add `--real` to use the API, which costs a small amount and is never run by the tests).
+Three scripts report on the forecast and the interpreter and are not part of the test suite: `python -m scripts.check_effects --data data/generated` prints how well the generated weekday, holiday, and event effects are recovered, `python -m scripts.check_event_benefit` shows how much confirmed events improve the forecast and how early they must be known, and `python -m scripts.eval_interpreter --data data/generated` scores an interpreter on the generated notes (add `--real` to use the API, which costs a small amount and is never run by the tests). A fourth, `.venv\Scripts\python.exe -m scripts.time_pipeline --items 500`, times one daily run over 500 generated items (E11): 57 seconds on my laptop, against the report's limit of 30 minutes.
 
 ## Sample data and privacy
 
