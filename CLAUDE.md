@@ -120,7 +120,7 @@ The previous session's reasoning is not available to a new account, so everythin
 
 **Paused 2026-12-05, at the end of step 6. Resume here.** Steps 1 to 6 are committed. Open items, all for Caleb:
 1. Look at the dashboard in a browser: run `python -m scripts.demo_setup --launch` (it builds a demo database and the accounts `demo-manager` and `demo-staff`, password `demo-password`). Check that 25 flags fit one screen (E12), the Refresh forecasts confirmation, and the change and event columns, and tell me what to change.
-2. Done: Caleb accepted the FR-4 holiday tolerance of 0.2 on 2026-12-05 ("holidays are fairly volatile"). Still to do: fill in the remaining review cells still marked `_(add after your review of the code)_` in the AI log (steps 3, 4, 5 and 6, plus the scaffolding and 2026-11-18 rows).
+2. Done: Caleb accepted the FR-4 holiday tolerance of 0.2 on 2026-12-05 ("holidays are fairly volatile"). All AI-log review cells were filled in with Caleb's answers on 2026-12-05.
 3. Done 2026-12-05: E6 ran on the real interpreter (100% on all measures, see step 5). Caleb's key is in a `.env` one folder above the repository (`final_project/.env`), which the loader finds; moving it into the repository folder would scope it to this project.
 4. Decide whether to enable the server-side refusal fallbacks for the Claude interpreter (left off, see step 5), and whether to leave the generator's S3 anchor at 1.5 lb/day (the S3 lot is then never flagged; S3 is proven by hand numbers instead).
 5. The real report (kept outside the repo) still needs R1 to R17 applied by Caleb's Claude App, with Figures 1 and 2 checked for weather-feed, model, interval and dashboard labels.
